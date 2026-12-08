@@ -51,7 +51,8 @@
           <button class="btn btn--outline btn--small" id="dd-new">New project</button>
           <button class="btn btn--outline btn--small" id="dd-export" title="Save all projects as a JSON file">Export</button>
           <label class="btn btn--outline btn--small dd-filebtn" title="Load projects from a JSON file">Import<input type="file" id="dd-import" accept=".json" hidden></label>
-          <button class="btn btn--outline btn--small" id="dd-reset" title="Delete all projects stored in this browser">Clear</button>
+          <button class="btn btn--outline btn--small" id="dd-delete" title="Delete the selected project so you can start it again">Delete project</button>
+          <button class="btn btn--outline btn--small" id="dd-reset" title="Delete all projects stored in this browser">Clear all</button>
         </div>
       </section>
 
@@ -79,7 +80,8 @@
         <h2 class="dd-title" id="dd-title"></h2>
         <p class="dd-meta" id="dd-meta"></p>
         <ol class="dd-status" id="dd-status" aria-label="Workflow status"></ol>
-        <p class="dd-next" id="dd-next" role="status"></p>
+        <p class="dd-toast" id="dd-toast" role="status" hidden></p>
+        <p class="dd-next" id="dd-next"></p>
 
         <div class="dd-tabs" role="tablist" aria-label="Workflow steps">
           <button role="tab" data-tab="t01" aria-selected="true">01 Seller input</button>

@@ -11,7 +11,10 @@
   function save() { try { localStorage.setItem(KEY, JSON.stringify(store)); } catch (e) { toast("Could not save to this browser's storage."); } }
   function load() { try { const s = JSON.parse(localStorage.getItem(KEY) || "null"); return s && s.projects ? s : DD.newStore(); } catch (e) { return DD.newStore(); } }
   function reviewer() { const v = $("dd-reviewer").value.trim() || "Reviewer"; try { localStorage.setItem(KEY + ".reviewer", v); } catch (e) {} return v; }
-  function toast(msg) { const n = $("dd-next"); n.textContent = msg; n.classList.add("dd-next--flash"); setTimeout(() => n.classList.remove("dd-next--flash"), 1200); }
+  let toastTimer = null;
+  function toast(msg) { const n = $("dd-toast"); n.textContent = msg; n.hidden = false; clearTimeout(toastTimer); toastTimer = setTimeout(() => { n.hidden = true; }, 8000); }
+  const TAB_FOR = { "01": "t01", "02": "t02", GATE_A: "tga", "03": "t03", GATE_B: "tgb", "04": "t04" };
+  function nextTab() { const s = DD.summary(store, current); return s.next.node ? TAB_FOR[s.next.node] : "t04"; }
   function table(head, rows) {
     return `<div class="dd-tablewrap"><table class="dd-table"><thead><tr>${head.map((h) => `<th>${esc(h)}</th>`).join("")}</tr></thead><tbody>${rows
       .map((r) => `<tr>${r.map((c) => `<td>${esc(c)}</td>`).join("")}</tr>`).join("")}</tbody></table></div>`;
@@ -33,7 +36,7 @@
       if (s.nodes["02"] === "Done" && !DD.gateDecision(DD.project(store, id), s.versionId, "GATE_A")) { DD.decide(store, id, "GATE_A", "approved", reviewer(), "Sample: basis confirmed"); DD.run(store, id); }
     }
     await loadFromUrl(name);
-    showTab(DD.summary(store, id).nodes["02"] === "Blocked" ? "t02" : "t01");
+    showTab(nextTab());
   }
   async function loadFromUrl(name) {
     const r = await fetch(`../assets/technical/dd-pilot/${name}.xlsx`);
@@ -43,7 +46,8 @@
   async function loadBuffer(fileName, buf, origin) {
     const info = await DD.loadInput(store, current, fileName, buf, origin, reviewer());
     DD.run(store, current); save(); refreshProjects(); render();
-    toast(info.newVersion ? `Version created from ${fileName}.` : "Same content as the current version: nothing changed.");
+    const vNo = DD.summary(store, current).versionNo;
+    toast(info.newVersion ? `Loaded ${fileName} as version ${vNo}.` : `${fileName} is already loaded as version ${vNo}, so nothing changed. Carry on from the next action, or use Delete project to start this case again.`);
   }
 
   // ------------------------------------------------------------------ render
@@ -55,7 +59,7 @@
     $("dd-title").textContent = `${p.meta.asset} — ${p.meta.objective}`;
     $("dd-meta").textContent = `Project ${current} · effective date ${p.meta.effectiveDate} · ${p.meta.reportingBasis}` + (s.versionNo ? ` · version ${s.versionNo}` : "");
     $("dd-status").innerHTML = DD.NODES.map((n) => { const st = s.nodes[n] || "Not started"; return `<li class="dd-step dd-step--${STATE_CLASS[st] || "idle"}"><span class="dd-step__name">${esc(LABELS[n])}</span><span class="dd-step__state">${esc(st)}</span></li>`; }).join("");
-    $("dd-next").innerHTML = s.next.node ? `Next action · <strong>${esc(LABELS[s.next.node] || s.next.node)}</strong> — ${esc(s.next.action)}` : "Workflow complete for this version.";
+    $("dd-next").innerHTML = s.next.node ? `Next action · <strong>${esc(LABELS[s.next.node] || s.next.node)}</strong> — ${esc(s.next.action)} <button class="dd-go" data-go="${TAB_FOR[s.next.node]}">Go there →</button>` : `Workflow complete for this version. <button class="dd-go" data-go="t04">Open handover →</button>`;
 
     // 01
     $("dd-origin").innerHTML = DD.ORIGINS.map((o) => `<option value="${o}"${o === "client_data" ? " selected" : ""}>${o.replace(/_/g, " ")}</option>`).join("");
@@ -160,6 +164,10 @@
       catch (err) { toast("That file is not a pilot export."); }
       e.target.value = "";
     });
+    $("dd-delete").addEventListener("click", () => {
+      if (!current || !confirm(`Delete project ${current} from this browser?`)) return;
+      delete store.projects[current]; current = Object.keys(store.projects)[0] || null; save(); render(); toast("Project deleted. Load a sample to start again.");
+    });
     $("dd-reset").addEventListener("click", () => {
       if (!confirm("Delete all pilot projects stored in this browser?")) return;
       store = DD.newStore(); current = null; save(); render();
@@ -170,11 +178,13 @@
       const f = $("dd-file").files[0];
       if (!current) { toast("Create a project first."); return; }
       if (!f) { toast("Choose an .xlsx file first."); return; }
-      try { await loadBuffer(f.name, await f.arrayBuffer(), $("dd-origin").value); showTab(DD.summary(store, current).nodes["02"] === "Blocked" ? "t02" : "t01"); }
+      try { await loadBuffer(f.name, await f.arrayBuffer(), $("dd-origin").value); showTab(nextTab()); }
       catch (err) { toast(`Could not read the file: ${err.message}`); }
     });
     document.querySelector(".dd-tabs").addEventListener("click", (e) => { const b = e.target.closest("[role=tab]"); if (b) showTab(b.dataset.tab); });
     document.addEventListener("click", (e) => {
+      const go = e.target.closest("[data-go]");
+      if (go) { showTab(go.dataset.go); return; }
       const r = e.target.closest("[data-resolve]");
       if (r) {
         const id = Number(r.dataset.resolve), note = ($(`note-${id}`).value || "").trim();
