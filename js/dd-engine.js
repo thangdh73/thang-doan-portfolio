@@ -243,6 +243,21 @@
       if (Math.abs(total - stated) > tol)
         add("profile_vs_reserves", "warning", `${cat} total`, `Sum of ${cat} profile = ${total.toFixed(3)} MMstb, stated ${cat} reserves = ${stated.toFixed(3)} MMstb (difference ${(total - stated >= 0 ? "+" : "") + (total - stated).toFixed(3)}).`, "Raised as a bridge row; ask the seller which figure is correct. Nothing is corrected automatically.");
     }
+    const cat = DEFAULT_SETTINGS.category;
+    if (!by("P03_Profile").some((r) => r.category === cat && r.value !== null))
+      add("profile_missing", "blocking", `P03_Profile ${cat}`, `No ${cat} yearly forecast entered. The seller baseline is the case being tested.`, `Enter the seller's ${cat} yearly profile from the forecast workbook or reserves report.`);
+    if (!by("P03_Reserves").length)
+      add("reserves_missing", "warning", "P03_Reserves", "No stated 1P/2P/3P reserves: category-order and profile-total checks are skipped.", "Enter the seller's stated reserves from the reserves report summary.");
+    const minMonths = DEFAULT_SETTINGS.holdout_months + 6;
+    if (!by("P02_History").length)
+      add("history_missing", "warning", "P02_History", "No production history: the buyer check will be an illustrative sensitivity only, not an independent forecast.", "Ask for the operator's monthly production by well.");
+    else {
+      const wells = new Set(by("P02_History").map((r) => r.item)); const per = {};
+      for (const r of by("P02_History")) if (r.value) (per[r.period] = per[r.period] || new Set()).add(r.item);
+      const usable = Object.values(per).filter((w) => w.size === wells.size).length;
+      if (usable < minMonths)
+        add("history_short", "warning", "P02_History", `Only ${usable} months have production from every well; the decline check needs at least ${minMonths} (fit plus ${DEFAULT_SETTINGS.holdout_months}-month hold-out). The buyer check will be an illustrative sensitivity only.`, "Ask for a longer production history.");
+    }
     const eff = basis.effective_date ? basis.effective_date.valuePrinted : null;
     for (const r of by("P03_Reserves")) if (eff && r.period && String(r.period).slice(0, 10) !== String(eff).slice(0, 10))
       add("effective_date", "warning", `reserves ${r.category}`, `Reserves effective date ${r.period} differs from P01 ${eff}.`, "Confirm at Gate A; compare only on the same date.");
@@ -336,8 +351,10 @@
     const years = Object.keys(seller).map(Number).sort((a, b) => a - b);
     const out = { category: s.category, unit: "MMstb", basis: [...new Set(prof.map((r) => r.basis))].sort() };
     let buyer = {}, label;
-    if (hist.length) {
-      const { t, q, used, excluded, months } = fieldRates(hist);
+    if (!years.length) throw new Error(`No ${s.category} seller profile to compare against.`);
+    const fr = hist.length ? fieldRates(hist) : null;
+    if (fr && fr.t.length >= s.holdout_months + 6) {
+      const { t, q, used, excluded, months } = fr;
       const h = s.holdout_months;
       const pTrain = fitArps(t.slice(0, -h), q.slice(0, -h), s.b_bounds);
       const tt = t.slice(-h), qq = q.slice(-h);
@@ -356,7 +373,7 @@
       label = "Buyer check (decline fit)";
     } else {
       for (const yr of years) buyer[yr] = seller[yr] * s.sensitivity_factor;
-      Object.assign(out, { method: "illustrative sensitivity", factor: s.sensitivity_factor, note: "No production history: illustrative only, not an independent forecast." });
+      Object.assign(out, { method: "illustrative sensitivity", factor: s.sensitivity_factor, note: `${hist.length ? "Production history too short for a decline fit" : "No production history"}: seller profile x ${s.sensitivity_factor}, illustrative only, not an independent forecast.` });
       label = "Illustrative sensitivity";
     }
     out.comparison = years.map((yr) => ({ year: yr, seller: round(seller[yr], 4), buyer: round(buyer[yr] || 0, 4), difference: round((buyer[yr] || 0) - seller[yr], 4) }));
