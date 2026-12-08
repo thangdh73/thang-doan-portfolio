@@ -1,0 +1,152 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="description" content="Due-diligence workflow pilot: seller-vs-buyer check with input QC, two review gates, decline check and handover pack. Runs in your browser — nothing is uploaded.">
+  <title>Due-Diligence Workflow Pilot | Thang Doan</title>
+  <link rel="icon" href="../assets/favicon.svg" type="image/svg+xml">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=DM+Sans:opsz,wght@9..40,400;9..40,500;9..40,600;9..40,700&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="../css/variables.css">
+  <link rel="stylesheet" href="../css/base.css">
+  <link rel="stylesheet" href="../css/data-lab.css">
+  <link rel="stylesheet" href="../css/dd-pilot.css">
+  <meta name="theme-color" content="#0f1419">
+</head>
+<body>
+  <a href="#dd-main" class="skip-link">Skip to tool</a>
+
+  <header class="lab-header">
+    <div class="container lab-header__inner">
+      <a href="../index.html#technical" class="lab-header__back">← Technical Corner</a>
+      <nav class="lab-header__nav" aria-label="Pilot shortcuts">
+        <a href="#" data-sample="alpha-complete">Sample: complete case</a>
+        <a href="#" data-sample="alpha-missing-month">Sample: missing month</a>
+      </nav>
+      <a href="../index.html" class="btn btn--outline btn--small">Portfolio</a>
+    </div>
+  </header>
+
+  <main id="dd-main" class="lab-main">
+    <div class="container">
+      <header class="lab-page-header">
+        <h1 class="lab-page-header__title">Due-diligence workflow pilot</h1>
+        <p class="lab-intro">
+          Does the seller's production forecast hold up against the production history? The workflow checks the inputs,
+          stops at two review gates, runs a decline check and builds a handover pack, with every number traced to its source page.
+          <strong>Runs in your browser — nothing is uploaded.</strong> Sample data is synthetic.
+        </p>
+      </header>
+
+      <section class="dd-bar" aria-label="Project">
+        <label class="dd-field">Project
+          <select id="dd-project"></select>
+        </label>
+        <label class="dd-field">Reviewer
+          <input id="dd-reviewer" type="text" value="Reviewer" autocomplete="name">
+        </label>
+        <div class="dd-bar__actions">
+          <button class="btn btn--outline btn--small" id="dd-new">New project</button>
+          <button class="btn btn--outline btn--small" id="dd-export" title="Save all projects as a JSON file">Export</button>
+          <label class="btn btn--outline btn--small dd-filebtn" title="Load projects from a JSON file">Import<input type="file" id="dd-import" accept=".json" hidden></label>
+          <button class="btn btn--outline btn--small" id="dd-reset" title="Delete all projects stored in this browser">Clear</button>
+        </div>
+      </section>
+
+      <form id="dd-new-form" class="dd-card dd-newform" hidden>
+        <h2 class="dd-h2">00 Set up a project</h2>
+        <div class="dd-grid2">
+          <label class="dd-field">Project ID<input name="id" required pattern="[A-Za-z0-9-]+" value="my-asset"></label>
+          <label class="dd-field">Asset<input name="asset" required value="Alpha (synthetic)"></label>
+          <label class="dd-field">Wells<input name="wells" value="A-1, A-2, A-3"></label>
+          <label class="dd-field">Effective date<input name="effectiveDate" type="date" value="2024-01-01"></label>
+          <label class="dd-field dd-span2">Objective<input name="objective" value="Does production history support the seller's decline?"></label>
+          <label class="dd-field">Reporting basis
+            <select name="reportingBasis"><option>PRMS_2018</option><option>SEC</option><option>Host government</option><option>Other</option></select>
+          </label>
+        </div>
+        <div class="dd-row"><button class="btn btn--primary btn--small" type="submit">Create project</button>
+          <button class="btn btn--outline btn--small" type="button" id="dd-new-cancel">Cancel</button></div>
+      </form>
+
+      <div id="dd-empty" class="dd-card" hidden>
+        <p>No project yet. Load a sample case from the top bar, or create a new project.</p>
+      </div>
+
+      <div id="dd-app" hidden>
+        <h2 class="dd-title" id="dd-title"></h2>
+        <p class="dd-meta" id="dd-meta"></p>
+        <ol class="dd-status" id="dd-status" aria-label="Workflow status"></ol>
+        <p class="dd-next" id="dd-next" role="status"></p>
+
+        <div class="dd-tabs" role="tablist" aria-label="Workflow steps">
+          <button role="tab" data-tab="t01" aria-selected="true">01 Seller input</button>
+          <button role="tab" data-tab="t02">02 Input QC</button>
+          <button role="tab" data-tab="tga">Gate A</button>
+          <button role="tab" data-tab="t03">03 Buyer check</button>
+          <button role="tab" data-tab="tgb">Gate B</button>
+          <button role="tab" data-tab="t04">04 Handover</button>
+          <button role="tab" data-tab="thist">History</button>
+        </div>
+
+        <section class="dd-panel" id="t01" role="tabpanel">
+          <p>Upload the filled seller input template. New content creates a new version; the same file twice changes nothing.</p>
+          <div class="dd-row">
+            <a class="btn btn--outline btn--small" href="../assets/technical/dd-pilot/seller-input-template.xlsx" download>Empty template</a>
+            <label class="dd-field">Try a sample
+              <select id="dd-sample">
+                <option value="">— choose —</option>
+                <option value="alpha-complete">Complete case</option>
+                <option value="alpha-missing-month">Missing production month</option>
+                <option value="alpha-revised-profile">Seller revises the profile (new version)</option>
+                <option value="alpha-S1_zero_not_shutin">Seeded: zero month without shut-in</option>
+                <option value="alpha-S2_mixed_units">Seeded: mixed units</option>
+                <option value="alpha-S3_category_order">Seeded: 1P and 3P swapped</option>
+                <option value="alpha-S4_basis_mismatch">Seeded: gross profile, net reserves</option>
+                <option value="alpha-S5_total_mismatch">Seeded: profile total ≠ 2P</option>
+                <option value="alpha-R1_duplicate_conflict">Seeded: same item entered twice</option>
+              </select>
+            </label>
+          </div>
+          <div class="dd-row">
+            <label class="dd-field">Seller input (.xlsx)<input type="file" id="dd-file" accept=".xlsx"></label>
+            <label class="dd-field">Where does this file come from?
+              <select id="dd-origin"></select>
+            </label>
+            <button class="btn btn--primary btn--small" id="dd-load">Load file</button>
+          </div>
+          <p class="dd-hint">Only client data can be used as input. Review work product is an answer key, never input.</p>
+          <div id="dd-req"></div>
+        </section>
+
+        <section class="dd-panel" id="t02" role="tabpanel" hidden><div id="dd-findings"></div></section>
+
+        <section class="dd-panel" id="tga" role="tabpanel" hidden>
+          <p>Confirm that seller and buyer numbers will be compared on the same product, effective date, category, gross/net basis and time coverage. QC warnings are listed under 02.</p>
+          <div id="dd-ga"></div>
+        </section>
+
+        <section class="dd-panel" id="t03" role="tabpanel" hidden>
+          <div id="dd-fc"></div>
+          <div id="dd-plot" class="dd-plot" aria-label="Seller vs buyer forecast chart"></div>
+          <div id="dd-bridge"></div>
+        </section>
+
+        <section class="dd-panel" id="tgb" role="tabpanel" hidden><div id="dd-gb"></div></section>
+        <section class="dd-panel" id="t04" role="tabpanel" hidden><div id="dd-ho"></div></section>
+        <section class="dd-panel" id="thist" role="tabpanel" hidden><div id="dd-hist"></div></section>
+      </div>
+
+      <p class="dd-foot">v0.1 pilot · oil only · one Arps decline model on the field total · commercial and legal items shown as Not assessed.
+        Projects are kept in this browser's local storage; use Export to keep a copy.</p>
+    </div>
+  </main>
+
+  <script src="https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js" defer></script>
+  <script src="https://cdn.jsdelivr.net/npm/plotly.js-dist-min@2.35.2/plotly.min.js" defer></script>
+  <script src="../js/dd-engine.js" defer></script>
+  <script src="../js/dd-pilot.js" defer></script>
+</body>
+</html>
