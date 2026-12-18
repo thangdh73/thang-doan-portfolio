@@ -60,6 +60,19 @@ button{min-height:44px;padding:0 14px;border-radius:8px;border:1px solid var(--l
 #controls[hidden]{display:none}
 .how{font-size:14px;color:var(--mute);padding-left:18px;margin:0}
 .how li{margin:4px 0}
+#statsView{position:absolute;inset:0;z-index:3;display:flex;flex-direction:column;background:#fff}
+#statsView[hidden]{display:none}
+#statsView .bar{display:flex;gap:8px;align-items:center;flex-wrap:wrap;padding:8px 12px;background:#0b0d0e;color:#eef1f0}
+#statsView .bar b{font:700 16px "Space Grotesk",sans-serif;margin-right:auto}
+#statsView .bar a,#statsView .bar button{min-height:36px;display:inline-flex;align-items:center;padding:0 12px;border-radius:8px;border:1px solid #3a4546;background:transparent;color:#eef1f0;font:600 13px Inter,sans-serif;text-decoration:none;cursor:pointer}
+#statsView .bar a.primary{background:#b8f5d0;color:#0b0d0e;border-color:#b8f5d0}
+#statsView iframe{flex:1;border:0;width:100%;background:#fff}
+h2.sub{font:700 20px/1.2 "Space Grotesk",sans-serif;margin:24px 0 4px;padding-top:16px;border-top:1px solid var(--line)}
+input[type=text]{width:100%;min-height:44px;padding:8px 10px;border:1px solid var(--line);border-radius:8px;background:var(--bg);color:var(--ink);font-size:16px}
+#zoneBoxes .tog{min-height:36px;font-weight:500}
+#statsMsg{font-size:13px;color:var(--mute);margin:8px 0 0}
+#statsMsg.err{color:#c4402a}
+.hint{font-size:13px;color:var(--mute);margin:4px 0 0}
 @media(max-width:820px){body{overflow:auto}main{grid-template-columns:1fr;height:auto}#stage{height:62vh}aside{border-left:0;border-top:1px solid var(--line)}}
 </style>
 </head>
@@ -67,6 +80,10 @@ button{min-height:44px;padding:0 14px;border-radius:8px;border:1px solid var(--l
 <main>
   <div id="stage">
     <div id="pick"></div><div id="status"></div>
+    <div id="statsView" hidden>
+      <div class="bar"><b>Statistics</b><a id="dlZip" class="primary" download="rescue_statistics.zip" href="#">Download CSVs (.zip)</a><a id="openTab" href="#" target="_blank" rel="noopener">Open in new tab</a><button id="closeStats" type="button">Back to 3D view</button></div>
+      <iframe id="statsFrame" sandbox title="Statistics report"></iframe>
+    </div>
     <div id="open">
       <div class="drop" id="drop">
         <h2>Open a RESCUE export</h2>
@@ -107,6 +124,16 @@ button{min-height:44px;padding:0 14px;border-radius:8px;border:1px solid var(--l
       <label class="tog"><input type="checkbox" id="showNames">Well names</label>
     </div>
     <div class="row"><button id="reset" type="button">Reset view</button><button id="another" type="button">Open another model</button></div>
+    <h2 class="sub">Statistics</h2>
+    <p class="hint">Per property, zone and facies: P10/P50/P90, volume-weighted means, facies proportions, poro-perm fit. Runs on the loaded model in your browser.</p>
+    <label for="cutoffs">Net cut-offs (optional)</label>
+    <input id="cutoffs" type="text" placeholder="Porosity>=0.1; Perm>=1" autocomplete="off" spellcheck="false">
+    <p class="hint">Gives net-to-gross, net porosity and pore volume. Separate several with ";".</p>
+    <label>Zones</label>
+    <div class="row" id="zoneBoxes"></div>
+    <div class="row"><label class="tog"><input type="checkbox" id="exceed">P10 = high case</label></div>
+    <div class="row"><button id="runStats" type="button">Run statistics</button><button id="showStats" type="button" hidden>Show last report</button></div>
+    <p id="statsMsg" role="status" aria-live="polite"></p>
     <p class="note" id="note"></p>
     </div>
   </aside>
@@ -290,6 +317,8 @@ async function start(data) {
   $('layer').value = String(start >= 0 ? start : 0);
   $('note').textContent = `Grey cells have no value for the chosen property. Local coordinates in metres; the model origin is at E ${M.origin[0].toFixed(1)}, N ${M.origin[1].toFixed(1)}. ${M.layers.length} of ${nk} layers are included here (a sample of layers with enough active cells). Read with a pure-Python reader running in your browser (Pyodide); your files never leave this computer.`;
   buildWells(); buildFaults(); buildHorizons(); applyExag(); resetView();
+  $('zoneBoxes').innerHTML = M.zones.map(z => `<label class="tog"><input type="checkbox" value="${esc(z.unit)}" checked>${esc(z.unit)}</label>`).join('');
+  $('showStats').hidden = true; $('statsView').hidden = true; $('statsMsg').textContent = '';
   $('intro').hidden = true; $('controls').hidden = false; $('open').hidden = true;
   resize();
   await loadLayer(M.layers[+$('layer').value]);
@@ -366,7 +395,45 @@ drop.addEventListener('drop', async e => {
   if (!items.length) return openFiles(e.dataTransfer.files);
   const out = []; for (const it of items) await entryFiles(it, out); openFiles(out);
 });
-$('another').addEventListener('click', () => { $('open').hidden = false; progress(''); });
+
+// ---- statistics on the loaded model (rescue_stats.py in the same worker) ----
+let statsUrls = [];
+async function runStats() {
+  if (busy || !worker || !M) return;
+  const boxes = Array.from(document.querySelectorAll('#zoneBoxes input'));
+  const chosen = boxes.filter(b => b.checked).map(b => b.value);
+  if (!chosen.length) { statsMsg('Tick at least one zone.', true); return; }
+  busy = true; $('runStats').disabled = true;
+  const t0 = performance.now();
+  try {
+    const json = await new Promise((resolve, reject) => {
+      worker.onmessage = ({ data }) => {
+        if (data.type === 'status') statsMsg(data.value);
+        else if (data.type === 'stats') resolve(data.value);
+        else if (data.type === 'error') reject(new Error(data.value));
+      };
+      worker.onerror = e => reject(new Error(e.message || 'the statistics stopped'));
+      worker.postMessage({ cmd: 'stats', cutoffs: $('cutoffs').value, zones: chosen.length === boxes.length ? '' : chosen.join(','), exceedance: $('exceed').checked });
+    });
+    const r = JSON.parse(json);
+    statsUrls.forEach(u => URL.revokeObjectURL(u));
+    const zip = Uint8Array.from(atob(r.zip), c => c.charCodeAt(0));
+    const zipUrl = URL.createObjectURL(new Blob([zip], { type: 'application/zip' }));
+    const repUrl = URL.createObjectURL(new Blob([r.report], { type: 'text/html' }));
+    statsUrls = [zipUrl, repUrl];
+    $('dlZip').href = zipUrl; $('openTab').href = repUrl;
+    $('statsFrame').srcdoc = r.report;
+    $('statsView').hidden = false; $('showStats').hidden = false;
+    statsMsg('Done in ' + Math.round((performance.now() - t0) / 1000) + ' s.');
+  } catch (err) {
+    statsMsg('Could not compute statistics: ' + err.message, true);
+  } finally { busy = false; $('runStats').disabled = false; }
+}
+function statsMsg(t, err) { const p = $('statsMsg'); p.textContent = t; p.classList.toggle('err', !!err); }
+$('runStats').addEventListener('click', runStats);
+$('showStats').addEventListener('click', () => { $('statsView').hidden = false; });
+$('closeStats').addEventListener('click', () => { $('statsView').hidden = true; });
+$('another').addEventListener('click', () => { $('statsView').hidden = true; $('open').hidden = false; progress(''); });
 }
 </script>
 </body>
