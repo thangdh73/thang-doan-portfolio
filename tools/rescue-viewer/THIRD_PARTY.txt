@@ -1,0 +1,7 @@
+Third-party components bundled in this folder
+- Pyodide 314.0.8 (pyodide/): Mozilla Public License 2.0, https://github.com/pyodide/pyodide
+- CPython standard library (pyodide/python_stdlib.zip): Python Software Foundation License
+- NumPy 2.4.6 (pyodide/numpy-*.whl): BSD 3-Clause License, https://numpy.org
+- three.js r128 and OrbitControls (lib/): MIT License, https://threejs.org
+The RESCUE reader (py/) is an independent Python implementation written from the
+Energistics/POSC RESCUE class library v37.8; it contains none of that library's code.

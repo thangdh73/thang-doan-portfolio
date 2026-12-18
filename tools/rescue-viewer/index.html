@@ -1,0 +1,373 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<base href="/tools/rescue-viewer/">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>RESCUE 3D viewer · Thang Doan</title>
+<link rel="icon" href="/assets/favicon.svg" type="image/svg+xml">
+<meta name="description" content="Open a RESCUE reservoir model export from your computer and view the grid, wells, faults and horizons in 3D. Runs in your browser; nothing is uploaded.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@500;700&family=Inter:wght@400;600&display=swap" rel="stylesheet">
+<style>
+:root{color-scheme:light dark;--bg:light-dark(#ffffff,#0b0d0e);--ink:light-dark(#0b0d0e,#eef1f0);--mute:light-dark(#5b6163,#9aa3a3);--line:light-dark(#e3e6e6,#23292a);--mint:#b8f5d0;--field:light-dark(#b8f5d0,#123326)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+html,body{height:100%}
+body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.5 Inter,system-ui,sans-serif;overflow:hidden}
+main{display:grid;grid-template-columns:minmax(0,1fr) 340px;height:100vh}
+#stage{position:relative;background:#0b0d0e}
+#stage canvas{display:block;width:100%;height:100%;touch-action:none}
+#status{position:absolute;left:16px;bottom:14px;color:#cfd6d4;font-size:13px;pointer-events:none}
+#pick{position:absolute;left:16px;top:14px;background:rgba(11,13,14,.82);color:#eef1f0;border:1px solid #2d3536;border-radius:8px;padding:10px 12px;font-size:13px;display:none;max-width:260px}
+#pick b{font-family:"Space Grotesk",sans-serif}
+aside{border-left:1px solid var(--line);overflow-y:auto;padding:20px 18px 28px}
+h1{font:700 30px/1.05 "Space Grotesk",sans-serif;margin:0 0 8px}
+.lede{color:var(--mute);margin:0 0 16px;font-size:14px}
+.facts{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:2px;margin:0 0 18px;background:var(--field);border-radius:10px;padding:12px}
+.facts div{padding:4px 6px}
+.facts b{display:block;font:700 22px/1.1 "Space Grotesk",sans-serif}
+.facts span{font-size:13px;color:light-dark(#20352b,#bfe9d1)}
+label{display:block;font-weight:600;font-size:14px;margin:14px 0 6px}
+select,input[type=range]{width:100%;font-size:16px}
+select{min-height:44px;padding:8px 10px;border:1px solid var(--line);border-radius:8px;background:var(--bg);color:var(--ink)}
+select:focus-visible,input:focus-visible,button:focus-visible{outline:3px solid #3fb57a;outline-offset:2px}
+.row{display:flex;gap:8px;flex-wrap:wrap;margin-top:12px}
+.tog{display:flex;align-items:center;gap:8px;min-height:44px;padding:0 12px;border:1px solid var(--line);border-radius:8px;font-weight:600;font-size:14px;margin:0;cursor:pointer}
+.tog input{width:18px;height:18px;accent-color:#3fb57a}
+#legend{margin-top:10px}
+.ramp{height:14px;border-radius:4px}
+.ends{display:flex;justify-content:space-between;font-size:13px;color:var(--mute)}
+.cats{display:flex;flex-wrap:wrap;gap:6px 10px;font-size:13px}
+.cats i{display:inline-block;width:12px;height:12px;border-radius:3px;margin-right:4px;vertical-align:-1px}
+.note{font-size:13px;color:var(--mute);margin-top:18px;border-top:1px solid var(--line);padding-top:12px}
+button{min-height:44px;padding:0 14px;border-radius:8px;border:1px solid var(--line);background:var(--bg);color:var(--ink);font:600 14px Inter,sans-serif;cursor:pointer}
+#open{position:absolute;inset:0;display:grid;place-items:center;padding:24px;z-index:2;background:#0b0d0e}
+#open[hidden]{display:none}
+.drop{width:min(560px,100%);border:2px dashed #3a4546;border-radius:14px;padding:28px 24px;text-align:center;color:#eef1f0}
+.drop.over{border-color:#3fb57a;background:#10201a}
+.drop h2{font:700 26px/1.15 "Space Grotesk",sans-serif;margin:0 0 8px}
+.drop p{color:#9aa3a3;margin:0 0 18px;font-size:14px}
+.drop .row{justify-content:center}
+.pickbtn{display:inline-flex;align-items:center;min-height:44px;padding:0 16px;border-radius:8px;background:#b8f5d0;color:#0b0d0e;font:600 14px Inter,sans-serif;cursor:pointer}
+.pickbtn.alt{background:transparent;color:#eef1f0;border:1px solid #3a4546}
+.pickbtn input{position:absolute;width:1px;height:1px;opacity:0;pointer-events:none}
+.pickbtn:focus-within{outline:3px solid #3fb57a;outline-offset:2px}
+#progress{margin-top:16px;min-height:22px;color:#cfd6d4;font-size:14px}
+#progress.err{color:#ff9b85}
+.back{display:inline-block;font-size:13px;color:var(--mute);margin-bottom:10px;text-decoration:none}
+.back:hover{text-decoration:underline}
+#controls[hidden]{display:none}
+.how{font-size:14px;color:var(--mute);padding-left:18px;margin:0}
+.how li{margin:4px 0}
+@media(max-width:820px){body{overflow:auto}main{grid-template-columns:1fr;height:auto}#stage{height:62vh}aside{border-left:0;border-top:1px solid var(--line)}}
+</style>
+</head>
+<body>
+<main>
+  <div id="stage">
+    <div id="pick"></div><div id="status"></div>
+    <div id="open">
+      <div class="drop" id="drop">
+        <h2>Open a RESCUE export</h2>
+        <p>Choose the export folder (the <b>.bin</b> file and its <b>.bin.N</b> sub-files) or a .zip of it, or drop it here. It is read in your browser: nothing is uploaded.</p>
+        <div class="row">
+          <label class="pickbtn">Choose folder<input type="file" id="pickDir" webkitdirectory multiple></label>
+          <label class="pickbtn alt">Choose .zip or files<input type="file" id="pickFiles" multiple accept=".zip,.bin,application/zip"></label>
+        </div>
+        <div id="progress" role="status" aria-live="polite"></div>
+      </div>
+    </div>
+  </div>
+  <aside>
+    <a class="back" href="/#technical">← Technical Corner</a>
+    <h1 id="title">RESCUE 3D viewer</h1>
+    <p class="lede" id="lede">View a RESCUE reservoir model exported from Petrel or RMS: grid layers coloured by property, wells, faults and horizons.</p>
+    <div id="intro">
+      <ol class="how">
+        <li>In Petrel, export the grid as RESCUE (binary).</li>
+        <li>Choose the export folder, or a .zip of it.</li>
+        <li>Wait a few seconds while Python reads it in your browser.</li>
+      </ol>
+      <p class="note">The first visit downloads about 17 MB (Python and NumPy compiled to WebAssembly); later visits use the browser cache. Supports binary RESCUE v37; ASCII and little-endian files are not supported yet.</p>
+    </div>
+    <div id="controls" hidden>
+    <div class="facts" id="facts"></div>
+    <label for="layer">Grid layer (K, counted from the base)</label>
+    <select id="layer"></select>
+    <label for="prop">Colour by</label>
+    <select id="prop"></select>
+    <div id="legend"></div>
+    <label for="exag">Vertical exaggeration: <span id="exagv">4</span>×</label>
+    <input id="exag" type="range" min="1" max="12" step="1" value="4">
+    <div class="row">
+      <label class="tog"><input type="checkbox" id="showWells" checked>Wells</label>
+      <label class="tog"><input type="checkbox" id="showFaults" checked>Faults</label>
+      <label class="tog"><input type="checkbox" id="showHorizons">Horizons</label>
+      <label class="tog"><input type="checkbox" id="showNames">Well names</label>
+    </div>
+    <div class="row"><button id="reset" type="button">Reset view</button><button id="another" type="button">Open another model</button></div>
+    <p class="note" id="note"></p>
+    </div>
+  </aside>
+</main>
+<script src="lib/three.min.js"></script>
+<script src="lib/OrbitControls.js"></script>
+<script>
+{
+const $ = id => document.getElementById(id);
+const esc = s => String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const RAMP = [[68,1,84],[59,82,139],[33,145,140],[94,201,98],[253,231,37]];
+const CATS = ['#e6194b','#3cb44b','#ffe119','#4363d8','#f58231','#911eb4','#46f0f0','#f032e6','#bcf60c','#fabebe','#008080','#e6beff','#9a6324','#fffac8','#800000','#aaffc3','#808000','#ffd8b1','#000075','#808080','#ffffff'];
+const ramp = t => { t = Math.min(1, Math.max(0, t)) * (RAMP.length - 1); const i = Math.min(RAMP.length - 2, Math.floor(t)), f = t - i, a = RAMP[i], b = RAMP[i + 1]; return [0,1,2].map(c => (a[c] + (b[c] - a[c]) * f) / 255); };
+const hex = h => { const n = parseInt(h.slice(1), 16); return [(n >> 16 & 255) / 255, (n >> 8 & 255) / 255, (n & 255) / 255]; };
+
+let M, DATA, scene, camera, renderer, controls, world, gridMesh, wellGroup, faultGroup, nameGroup, horizonGroup, layerData = null, cache = {};
+const stage = $('stage');
+
+async function getBin(url) {
+  const bytes = Uint8Array.from(atob(DATA.layers[url.replace('data/', '')]), c => c.charCodeAt(0));
+  const ds = new Blob([bytes]).stream().pipeThrough(new DecompressionStream('gzip'));
+  return await new Response(ds).arrayBuffer();
+}
+
+function setupScene() {
+  renderer = new THREE.WebGLRenderer({ antialias: true });
+  renderer.setPixelRatio(Math.min(2, devicePixelRatio));
+  stage.prepend(renderer.domElement);
+  scene = new THREE.Scene(); scene.background = new THREE.Color(0x0b0d0e);
+  camera = new THREE.PerspectiveCamera(40, 1, 10, 200000);
+  controls = new THREE.OrbitControls(camera, renderer.domElement);
+  controls.enableDamping = true;
+  scene.add(new THREE.HemisphereLight(0xffffff, 0x334444, 0.9));
+  const d = new THREE.DirectionalLight(0xffffff, 0.5); d.position.set(1, 2, 1.5); scene.add(d);
+  world = new THREE.Group(); scene.add(world);
+  wellGroup = new THREE.Group(); faultGroup = new THREE.Group(); nameGroup = new THREE.Group(); horizonGroup = new THREE.Group();
+  world.add(wellGroup, faultGroup, nameGroup, horizonGroup); horizonGroup.visible = false;
+  const ro = new ResizeObserver(resize); ro.observe(stage);
+  (function loop() { requestAnimationFrame(loop); controls.update(); renderer.render(scene, camera); })();
+}
+function resize() { const w = stage.clientWidth, h = stage.clientHeight; renderer.setSize(w, h, false); camera.aspect = w / h; camera.updateProjectionMatrix(); }
+
+// model coordinates -> scene: x east, y up (elevation), z = -north; centred on the grid
+let C = [0, 0, 0];
+const P = (x, y, z) => [x - C[0], z - C[2], -(y - C[1])];
+
+function resetView() {
+  const sx = M.hi[0] - M.lo[0], sy = M.hi[1] - M.lo[1];
+  const r = Math.max(sx, sy);
+  camera.position.set(-0.55 * r, 0.75 * r, 0.95 * r); controls.target.set(0, 0, 0); controls.update();
+}
+
+function buildWells() {
+  wellGroup.clear(); nameGroup.clear();
+  const mat = new THREE.LineBasicMaterial({ color: 0xffffff });
+  for (const w of M.wells) {
+    const v = [];
+    for (let i = 0; i < w.xyz.length; i += 3) v.push(...P(w.xyz[i], w.xyz[i + 1], w.xyz[i + 2]));
+    const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.Float32BufferAttribute(v, 3));
+    wellGroup.add(new THREE.Line(g, mat));
+    const cv = document.createElement('canvas'); cv.width = 256; cv.height = 64; const c = cv.getContext('2d');
+    c.font = '600 34px Inter, sans-serif'; c.fillStyle = '#ffffff'; c.fillText(w.name, 6, 44);
+    const sp = new THREE.Sprite(new THREE.SpriteMaterial({ map: new THREE.CanvasTexture(cv), depthTest: false }));
+    sp.position.set(v[0], v[1], v[2]); sp.scale.set(400, 100, 1); sp.userData.ys = v[1]; nameGroup.add(sp);
+  }
+  nameGroup.visible = $('showNames').checked;
+}
+
+function surfaceMesh(f, mat) {
+  const { ni, nj, xyz } = f, pos = [], idx = [], ok = [];
+  for (let n = 0; n < ni * nj; n++) { const x = xyz[3 * n]; ok.push(x !== null); pos.push(...(x === null ? [0, 0, 0] : P(x, xyz[3 * n + 1], xyz[3 * n + 2]))); }
+  for (let j = 0; j < nj - 1; j++) for (let i = 0; i < ni - 1; i++) {
+    const a = i + ni * j, b = a + 1, c = a + ni + 1, d = a + ni;
+    if (ok[a] && ok[b] && ok[c]) idx.push(a, b, c);
+    if (ok[a] && ok[c] && ok[d]) idx.push(a, c, d);
+  }
+  const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3)); g.setIndex(idx); g.computeVertexNormals();
+  return new THREE.Mesh(g, mat);
+}
+function buildHorizons() {
+  horizonGroup.clear();
+  const tints = [0x8fb8ff, 0xb8f5d0, 0xffe08a, 0xf5b8e6, 0xc9b8ff, 0x9de0e6, 0xffc09f];
+  (M.horizons || []).forEach((h, i) => horizonGroup.add(surfaceMesh(h, new THREE.MeshLambertMaterial({ color: tints[i % tints.length], side: THREE.DoubleSide, transparent: true, opacity: 0.45, depthWrite: false }))));
+}
+function buildFaults() {
+  faultGroup.clear();
+  const mat = new THREE.MeshLambertMaterial({ color: 0xff7a59, side: THREE.DoubleSide, transparent: true, opacity: 0.55, depthWrite: false });
+  for (const f of M.faults) { const mesh = surfaceMesh(f, mat); mesh.userData.name = f.name; faultGroup.add(mesh); }
+}
+
+async function loadLayer(L) {
+  $('status').textContent = 'Loading layer K=' + (L.k + 1) + '…';
+  const buf = cache[L.file] || (cache[L.file] = await getBin('data/' + L.file));
+  const n = new Int32Array(buf, 0, 1)[0], np = M.props.length;
+  const ij = new Uint16Array(buf, 4, 2 * n), q = new Uint16Array(buf, 4 + 4 * n, 12 * n), cols = new Uint8Array(buf, 4 + 28 * n, np * n);
+  const pos = new Float32Array(12 * n), sc = [0, 1, 2].map(a => M.hi[a] - M.lo[a]);
+  for (let c = 0; c < 4 * n; c++) {
+    const x = M.lo[0] + q[3 * c] / 65535 * sc[0], y = M.lo[1] + q[3 * c + 1] / 65535 * sc[1], z = M.lo[2] + q[3 * c + 2] / 65535 * sc[2];
+    const p = P(x, y, z); pos[3 * c] = p[0]; pos[3 * c + 1] = p[1]; pos[3 * c + 2] = p[2];
+  }
+  const index = new Uint32Array(6 * n);
+  for (let c = 0; c < n; c++) { const b = 4 * c; index.set([b, b + 1, b + 2, b, b + 2, b + 3], 6 * c); }
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+  g.setAttribute('color', new THREE.BufferAttribute(new Float32Array(12 * n), 3));
+  g.setIndex(new THREE.BufferAttribute(index, 1)); g.computeVertexNormals();
+  if (gridMesh) { world.remove(gridMesh); gridMesh.geometry.dispose(); }
+  gridMesh = new THREE.Mesh(g, new THREE.MeshLambertMaterial({ vertexColors: true, side: THREE.DoubleSide }));
+  world.add(gridMesh);
+  layerData = { L, n, ij, cols, np };
+  paint();
+  $('status').textContent = 'Layer K=' + (L.k + 1) + ' of ' + M.cells[2] + ' · zone ' + L.zone + ' · ' + n.toLocaleString() + ' active cells · drag to rotate, scroll to zoom';
+}
+
+function paint() {
+  if (!layerData) return;
+  const pi = +$('prop').value, e = M.props[pi], { n, cols, np } = layerData;
+  const col = gridMesh.geometry.attributes.color.array, grey = [0.35, 0.37, 0.38];
+  for (let c = 0; c < n; c++) {
+    const u = cols[c * np + pi];
+    const rgb = u === 255 ? grey : e.kind === 'cont' ? ramp(u / 254) : hex(CATS[e.codes.indexOf(u) % CATS.length] || '#888888');
+    for (let v = 0; v < 4; v++) col.set(rgb, 3 * (4 * c + v));
+  }
+  gridMesh.geometry.attributes.color.needsUpdate = true;
+  legend(e);
+}
+
+const valueText = (e, u) => {
+  if (u === 255) return 'no value';
+  if (e.kind === 'cat') return (e.labels && e.labels[u] ? e.labels[u] + ' (' + u + ')' : 'code ' + u);
+  const w = e.min + u / 254 * (e.max - e.min);
+  return e.log ? (10 ** w).toFixed(1) + ' mD' : w.toFixed(3);
+};
+
+function legend(e) {
+  if (e.kind === 'cont') {
+    const stops = RAMP.map((c, i) => `rgb(${c}) ${i / (RAMP.length - 1) * 100}%`).join(',');
+    const lo = e.log ? (10 ** e.min).toFixed(0) + ' mD' : e.min.toFixed(2), hi = e.log ? (10 ** e.max).toFixed(0) + ' mD' : e.max.toFixed(2);
+    $('legend').innerHTML = `<div class="ramp" style="background:linear-gradient(90deg,${stops})"></div><div class="ends"><span>${lo}</span><span>${e.log ? 'log scale' : ''}</span><span>${hi}</span></div>`;
+  } else {
+    $('legend').innerHTML = '<div class="cats">' + e.codes.map((c, i) => `<span><i style="background:${CATS[i % CATS.length]}"></i>${esc(e.labels && e.labels[c] ? e.labels[c] : c)}</span>`).join('') + '</div>';
+  }
+}
+
+function applyExag() {
+  const k = +$('exag').value; $('exagv').textContent = k; world.scale.y = k;
+  for (const s of nameGroup.children) s.position.y = s.userData.ys + 120 / k;
+}
+
+const ray = new THREE.Raycaster(), mouse = new THREE.Vector2(); let down = null;
+function pick(ev) {
+  const r = renderer.domElement.getBoundingClientRect();
+  mouse.set((ev.clientX - r.left) / r.width * 2 - 1, -(ev.clientY - r.top) / r.height * 2 + 1);
+  ray.setFromCamera(mouse, camera);
+  const hit = gridMesh && ray.intersectObject(gridMesh)[0];
+  const box = $('pick');
+  if (!hit) { box.style.display = 'none'; return; }
+  const c = Math.floor(hit.faceIndex / 2), { ij, cols, np, L } = layerData;
+  box.innerHTML = `<b>Cell I ${ij[2 * c] + 1}, J ${ij[2 * c + 1] + 1}, K ${L.k + 1}</b> · ${esc(L.zone)}<br>` +
+    M.props.map((e, i) => `${esc(e.name)}: ${esc(valueText(e, cols[c * np + i]))}`).join('<br>');
+  box.style.display = 'block';
+}
+
+async function start(data) {
+  if (!renderer) setupScene();
+  DATA = data; M = data.model; cache = {}; layerData = null;
+  if (gridMesh) { world.remove(gridMesh); gridMesh.geometry.dispose(); gridMesh = null; }
+  $('pick').style.display = 'none';
+  C = [(M.lo[0] + M.hi[0]) / 2, (M.lo[1] + M.hi[1]) / 2, (M.lo[2] + M.hi[2]) / 2];
+  const [ni, nj, nk] = M.cells;
+  $('title').textContent = `${ni}×${nj}×${nk} grid, ${M.wells.length} wells, ${M.faults.length} faults`;
+  $('lede').textContent = `Model “${M.model}”, read from a RESCUE v37 binary export in your browser. ${M.zones.length} zones from ${M.zones[M.zones.length - 1].unit} at the base to ${M.zones[0].unit} at the top.`;
+  const facts = [[(ni * nj * nk / 1e6).toFixed(2) + 'M', 'cells in total'], [(M.active / 1e6).toFixed(2) + 'M', 'active cells'], [M.props.length, 'grid properties'], [M.zones.length, 'zones']];
+  $('facts').innerHTML = facts.map(([b, s]) => `<div><b>${esc(b)}</b><span>${esc(s)}</span></div>`).join('');
+  $('layer').innerHTML = M.layers.map((L, i) => `<option value="${i}">K ${L.k + 1} · ${esc(L.zone)} · ${L.cells.toLocaleString()} cells</option>`).join('');
+  $('prop').innerHTML = M.props.map((e, i) => `<option value="${i}">${esc(e.name)}</option>`).join('');
+  { const pi = M.props.findIndex(e => /poro/i.test(e.name)); $('prop').value = String(pi >= 0 ? pi : 0); }
+  // start on the layer where the chosen property has the most values
+  const dp = +$('prop').value; const score = L => (L.valid ? L.valid[dp] : L.cells);
+  let best = 0; M.layers.forEach((L, i) => { if (score(L) > score(M.layers[best])) best = i; }); const start = best;
+  $('layer').value = String(start >= 0 ? start : 0);
+  $('note').textContent = `Grey cells have no value for the chosen property. Local coordinates in metres; the model origin is at E ${M.origin[0].toFixed(1)}, N ${M.origin[1].toFixed(1)}. ${M.layers.length} of ${nk} layers are included here (a sample of layers with enough active cells). Read with a pure-Python reader running in your browser (Pyodide); your files never leave this computer.`;
+  buildWells(); buildFaults(); buildHorizons(); applyExag(); resetView();
+  $('intro').hidden = true; $('controls').hidden = false; $('open').hidden = true;
+  resize();
+  await loadLayer(M.layers[+$('layer').value]);
+}
+
+$('layer').addEventListener('change', () => loadLayer(M.layers[+$('layer').value]).catch(err => $('status').textContent = 'Could not load layer: ' + err.message));
+$('prop').addEventListener('change', paint);
+$('exag').addEventListener('input', applyExag);
+$('showWells').addEventListener('change', e => { wellGroup.visible = e.target.checked; nameGroup.visible = e.target.checked && $('showNames').checked; });
+$('showFaults').addEventListener('change', e => faultGroup.visible = e.target.checked);
+$('showHorizons').addEventListener('change', e => horizonGroup.visible = e.target.checked);
+$('showNames').addEventListener('change', e => nameGroup.visible = e.target.checked && $('showWells').checked);
+$('reset').addEventListener('click', () => resetView());
+stage.addEventListener('pointerdown', e => down = [e.clientX, e.clientY]);
+stage.addEventListener('pointerup', e => { if (down && Math.hypot(e.clientX - down[0], e.clientY - down[1]) < 5) pick(e); down = null; });
+
+// ---- opening a model: files are read by Python (Pyodide) in a worker; nothing is uploaded ----
+let worker = null, busy = false;
+const MAIN = /\.bin$/i, PART = /\.bin(\.\d+)?$/i;
+function progress(text, err) { const p = $('progress'); p.textContent = text; p.classList.toggle('err', !!err); }
+async function openFiles(files) {
+  if (busy) return;
+  files = Array.from(files);
+  let main = null, use;
+  const zip = files.find(f => /\.zip$/i.test(f.name));
+  if (zip) use = [zip];
+  else {
+    const mains = files.filter(f => MAIN.test(f.name)).map(f => f.name).sort();
+    if (!mains.length) { progress('No RESCUE .bin file found. Choose the export folder, or a .zip of it.', true); return; }
+    main = mains[0];
+    use = files.filter(f => PART.test(f.name) && f.name.startsWith(main));
+    if (use.length < 2) { progress('Only ' + main + ' was found: the .bin.N sub-files from the same folder are needed too.', true); return; }
+  }
+  busy = true;
+  try {
+    progress('Reading ' + use.length + ' file' + (use.length > 1 ? 's' : '') + '…');
+    const payload = await Promise.all(use.map(async f => ({ name: f.name, buf: await f.arrayBuffer() })));
+    if (!worker) worker = new Worker('worker.mjs', { type: 'module' });
+    const json = await new Promise((resolve, reject) => {
+      worker.onmessage = ({ data }) => {
+        if (data.type === 'status') progress(data.value);
+        else if (data.type === 'done') resolve(data.value);
+        else reject(new Error(data.value));
+      };
+      worker.onerror = e => reject(new Error(e.message || 'the reader stopped'));
+      worker.postMessage({ files: payload, main, layerStep: 3 }, payload.map(p => p.buf));
+    });
+    progress('Building the 3D view…');
+    await start(JSON.parse(json));
+    progress('');
+  } catch (err) {
+    progress('Could not read this export: ' + err.message, true);
+    if (worker) { worker.terminate(); worker = null; }
+  } finally { busy = false; }
+}
+async function entryFiles(entry, out) {
+  if (entry.isFile) { out.push(await new Promise((res, rej) => entry.file(res, rej))); return; }
+  if (!entry.isDirectory) return;
+  const reader = entry.createReader();
+  for (;;) {
+    const batch = await new Promise((res, rej) => reader.readEntries(res, rej));
+    if (!batch.length) break;
+    for (const e of batch) if (e.isFile) await entryFiles(e, out);
+  }
+}
+$('pickDir').addEventListener('change', e => { openFiles(e.target.files); e.target.value = ''; });
+$('pickFiles').addEventListener('change', e => { openFiles(e.target.files); e.target.value = ''; });
+const drop = $('drop');
+['dragenter', 'dragover'].forEach(t => drop.addEventListener(t, e => { e.preventDefault(); drop.classList.add('over'); }));
+['dragleave', 'drop'].forEach(t => drop.addEventListener(t, () => drop.classList.remove('over')));
+drop.addEventListener('drop', async e => {
+  e.preventDefault();
+  const items = Array.from(e.dataTransfer.items || []).map(i => i.webkitGetAsEntry && i.webkitGetAsEntry()).filter(Boolean);
+  if (!items.length) return openFiles(e.dataTransfer.files);
+  const out = []; for (const it of items) await entryFiles(it, out); openFiles(out);
+});
+$('another').addEventListener('click', () => { $('open').hidden = false; progress(''); });
+}
+</script>
+</body>
+</html>
