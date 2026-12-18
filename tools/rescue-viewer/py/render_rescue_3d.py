@@ -1,8 +1,8 @@
 """Render a RESCUE export to one self-contained, interactive 3D HTML file.
 
-    python render_rescue_3d.py <RESCUE folder, main .bin file, or .zip of the export> [output.html] [--layer-step N]
+    python render_rescue_3d.py <RESCUE folder, main .bin file, or .zip of the export> [output.html] [--layer-step N] [--no-cube]
 
-Shows grid layers coloured by property (click a cell for its values), wells, faults and horizons.
+Shows grid layers, zones and the whole cube coloured by property (click a cell for its values), wells, faults and horizons.
 Needs only Python 3 and NumPy; three.js is inlined from ../assets when present, otherwise
 loaded from cdnjs when the page opens.
 """
@@ -63,7 +63,56 @@ def _zone_faces(g, act, chunk=10):
     return out
 
 
-def build_data(model, layer_step=3, min_cells=1500, horizon_step=4):
+# corner rings (indices into a cell's 8 corners) for each face, ordered round the face
+FACES = {"top": (4, 5, 6, 7), "base": (0, 1, 2, 3),
+         "i-": (0, 3, 7, 4), "i+": (1, 2, 6, 5), "j-": (0, 1, 5, 4), "j+": (3, 2, 6, 7)}
+
+
+def _cube_faces(g, act, chunk=10, tol=0.5):
+    """Outer shell of the active grid: every cell face whose neighbour is inactive or outside the
+    grid, plus faces across a fault (neighbour active but its face does not line up, > tol metres).
+    Returns (ijk (n, 3) int, quads (n, 4, 3) float32)."""
+    ni, nj, nk = g.shape
+    ijk, quads = [], []
+    for c0 in range(0, nk, chunk):
+        c1 = min(nk, c0 + chunk)
+        a = act[c0:c1]
+        if not a.any():
+            continue
+        c = g.corners((c0, c1))  # (n, nj, ni, 8, 3)
+        above = np.zeros_like(a); above[:-1] = act[c0 + 1:c1]
+        if c1 < nk: above[-1] = act[c1]
+        below = np.zeros_like(a); below[1:] = act[c0:c1 - 1]
+        if c0 > 0: below[0] = act[c0 - 1]
+        masks = {"top": a & ~above, "base": a & ~below}
+        # sides: neighbour inactive/outside, or faces mismatch (fault)
+        for ax, (lo_f, hi_f) in ((2, ("i-", "i+")), (1, ("j-", "j+"))):
+            nb_hi = np.zeros_like(a); nb_lo = np.zeros_like(a)
+            sl_a = [slice(None)] * 3; sl_b = [slice(None)] * 3
+            sl_a[ax] = slice(0, -1); sl_b[ax] = slice(1, None)
+            sl_a, sl_b = tuple(sl_a), tuple(sl_b)
+            nb_hi[sl_a] = a[sl_b]; nb_lo[sl_b] = a[sl_a]
+            # mismatch between this cell's hi face and the next cell's lo face
+            fh = c[sl_a][..., list(FACES[hi_f]), 2]
+            fl = c[sl_b][..., list(FACES[lo_f]), 2]
+            mis = np.zeros_like(a)
+            mis[sl_a] = np.nanmax(np.abs(fh - fl), -1) > tol
+            mis_lo = np.zeros_like(a); mis_lo[sl_b] = mis[sl_a]
+            masks[hi_f] = a & (~nb_hi | mis)
+            masks[lo_f] = a & (~nb_lo | mis_lo)
+        for f, m in masks.items():
+            kk, jj, ii = np.nonzero(m)
+            if not len(kk):
+                continue
+            quads.append(c[kk, jj, ii][:, list(FACES[f])])
+            ijk.append(np.stack([ii, jj, kk + c0], 1))
+        del c
+    if not ijk:
+        return np.zeros((0, 3), int), np.zeros((0, 4, 3), np.float32)
+    return np.concatenate(ijk), np.concatenate(quads)
+
+
+def build_data(model, layer_step=3, min_cells=1500, horizon_step=4, cube=True):
     g = model.grids[0]
     ni, nj, nk = g.shape
     act = g.active()
@@ -94,8 +143,18 @@ def build_data(model, layer_step=3, min_cells=1500, horizon_step=4):
         jj, ii = np.nonzero(act[k])
         tops[k] = (jj, ii, g.corners((k, k + 1))[0][jj, ii, 4:8, :])
     zfaces = _zone_faces(g, act)
+    # whole cube, one shell per zone so zones can be switched on and off
+    cubes = []
+    if cube:
+        for z in (g.zones or [dict(name="all", k_bottom=0, k_top=nk - 1)]):
+            za = np.zeros_like(act)
+            za[z["k_bottom"]:z["k_top"] + 1] = act[z["k_bottom"]:z["k_top"] + 1]
+            c_ijk, c_q = _cube_faces(g, za)
+            if len(c_ijk):
+                cubes.append((z["name"], c_ijk, c_q))
     pts = np.concatenate([t[2].reshape(-1, 3) for t in tops.values()]
-                         + [f[k].reshape(-1, 3) for f in zfaces.values() for k in ("top", "base")])
+                         + [f[k].reshape(-1, 3) for f in zfaces.values() for k in ("top", "base")]
+                         + [c[2].reshape(-1, 3) for c in cubes])
     lo, hi = np.nanmin(pts, 0), np.nanmax(pts, 0)
     span = np.where(hi - lo > 0, hi - lo, 1)
     quant = lambda xyz: np.round((np.nan_to_num(xyz, nan=0) - lo) / span * 65535).clip(0, 65535).astype("<u2")
@@ -154,6 +213,17 @@ def build_data(model, layer_step=3, min_cells=1500, horizon_step=4):
         blobs[fn] = base64.b64encode(gzip.compress(buf, 6)).decode()
         zones_out.append(dict(name=name, file=fn, k_top=int(k1), k_bottom=int(k0), columns=int(len(ii)), thick_max=zmax,
                               valid=[int(np.count_nonzero(c != 255)) for c in cols[:-1]]))
+    # whole cube: the outer shell of all active cells (top, base, grid edges, fault walls)
+    cube_meta = []
+    for ci, (name, c_ijk, c_q) in enumerate(cubes):
+        ii, jj, kk = c_ijk.T
+        cols = [encode(e, props[e["name"]][kk, jj, ii]) for e in enc]
+        buf = (np.int32(len(ii)).tobytes() + c_ijk.astype("<u2").tobytes() + quant(c_q).tobytes()
+               + (np.stack(cols, 1).tobytes() if cols else b""))
+        fn = f"cube_{ci:02d}"
+        blobs[fn] = base64.b64encode(gzip.compress(buf, 6)).decode()
+        cube_meta.append(dict(name=name, file=fn, faces=int(len(ii)), valid=[int(np.count_nonzero(c != 255)) for c in cols]))
+    del cubes
     wells = []
     for name, w in model.wells.items():
         p = np.asarray(w["xyz"], np.float64)
@@ -169,7 +239,7 @@ def build_data(model, layer_step=3, min_cells=1500, horizon_step=4):
     zones = [dict(unit=z["name"], top=z["k_top"], bottom=z["k_bottom"]) for z in g.zones] or [dict(unit="all", top=nk - 1, bottom=0)]
     meta = dict(model=model.name, origin=list(model.origin), cells=[ni, nj, nk], active=int(act.sum()),
                 lo=lo.tolist(), hi=hi.tolist(), zones=zones, props=enc, layers=layers, wells=wells,
-                zone_views=zones_out, thickness=thick,
+                zone_views=zones_out, thickness=thick, cube=cube_meta or None,
                 faults=[dict(name=n, **_surface(s, 1)) for n, ss in model.faults.items() for s in ss],
                 horizons=[dict(name=n, **_surface(s, horizon_step)) for n, ss in model.horizons.items() for s in ss])
     return dict(model=meta, layers=blobs)
@@ -193,11 +263,11 @@ def unpack(path):
     raise FileNotFoundError("no RESCUE .bin file found in the zip")
 
 
-def render(path, out=None, layer_step=3):
+def render(path, out=None, layer_step=3, cube=True):
     src = path
     path = unpack(path)
     model = read_rescue(path)
-    data = build_data(model, layer_step=layer_step)
+    data = build_data(model, layer_step=layer_step, cube=cube)
     html = open(os.path.join(ASSETS, "viewer_template.html"), encoding="utf-8").read()
     libs = [os.path.join(ASSETS, f) for f in ("three.min.js", "OrbitControls.js")]
     if all(os.path.exists(p) for p in libs):
@@ -222,7 +292,8 @@ if __name__ == "__main__":
     ap.add_argument("path", help="RESCUE export folder, its main .bin file, or a .zip of the export")
     ap.add_argument("out", nargs="?", help="output HTML file (default: <folder>_3d.html in the current directory)")
     ap.add_argument("--layer-step", type=int, default=3, help="include every Nth K layer (default 3)")
+    ap.add_argument("--no-cube", action="store_true", help="leave out the whole-cube view (smaller file)")
     a = ap.parse_args()
-    out, model = render(a.path, a.out, a.layer_step)
+    out, model = render(a.path, a.out, a.layer_step, cube=not a.no_cube)
     print(model.summary())
     print(f"3D view written to {out} ({os.path.getsize(out) / 1e6:.1f} MB)")
