@@ -18,6 +18,7 @@ def run(path, layer_step=3):
     folder = unpack(path)
     _folder["path"] = folder
     model = read_rescue(folder)
+    _folder["model"] = model  # kept so statistics reuse it (and its cached cell volumes)
     data = build_data(model, layer_step=layer_step)
     data["summary"] = model.summary()
     return json.dumps(data, separators=(",", ":"))
@@ -34,7 +35,7 @@ def stats(cutoffs="", zones="", weight="volume", exceedance=False):
     if os.path.isdir(out):
         for f in os.listdir(out):
             os.remove(os.path.join(out, f))
-    out, res = rescue_stats.run(_folder["path"], out, cuts, zl, None, weight, bool(exceedance))
+    out, res = rescue_stats.run(_folder["path"], out, cuts, zl, None, weight, bool(exceedance), model=_folder.get("model"))
     buf = io.BytesIO()
     with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:
         for f in sorted(os.listdir(out)):

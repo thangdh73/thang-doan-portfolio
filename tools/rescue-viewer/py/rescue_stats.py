@@ -85,17 +85,32 @@ def apply_cut(values, op, val):
 _TETS = ((0, 1, 2, 6), (0, 2, 3, 6), (0, 3, 7, 6), (0, 7, 4, 6), (0, 4, 5, 6), (0, 5, 1, 6))
 
 
-def cell_volumes(grid):
-    """(nk, nj, ni) bulk volume of each cell (model units cubed), NaN where corners are undefined."""
+def cell_volumes(grid, chunk=20):
+    """(nk, nj, ni) bulk volume of each cell (model units cubed), NaN where corners are undefined.
+
+    Corners are read in chunks of K layers (far faster than one call per layer) and the result is
+    cached on the grid object, so repeated runs with other cut-offs or zones reuse it.
+    """
+    cached = getattr(grid, "_cell_volumes", None)
+    if cached is not None:
+        return cached
     ni, nj, nk = grid.shape
     out = np.full((nk, nj, ni), np.nan, np.float64)
-    for k in range(nk):
-        c = grid.corners((k, k + 1))[0].astype(np.float64)  # (nj, ni, 8, 3)
-        v = np.zeros(c.shape[:2])
+    for k0 in range(0, nk, chunk):
+        k1 = min(nk, k0 + chunk)
+        c = grid.corners((k0, k1))  # (n, nj, ni, 8, 3)
+        X, Y, Z = (np.moveaxis(c[..., i], -1, 0).astype(np.float64) for i in range(3))  # each (8, n, nj, ni)
+        v = np.zeros(X.shape[1:])
         for a, b, cc, d in _TETS:
-            p0 = c[:, :, a]
-            v += np.einsum("...i,...i->...", np.cross(c[:, :, b] - p0, c[:, :, cc] - p0), c[:, :, d] - p0) / 6.0
-        out[k] = np.abs(v)
+            ux, uy, uz = X[b] - X[a], Y[b] - Y[a], Z[b] - Z[a]
+            wx, wy, wz = X[cc] - X[a], Y[cc] - Y[a], Z[cc] - Z[a]
+            tx, ty, tz = X[d] - X[a], Y[d] - Y[a], Z[d] - Z[a]
+            v += (uy * wz - uz * wy) * tx + (uz * wx - ux * wz) * ty + (ux * wy - uy * wx) * tz
+        out[k0:k1] = np.abs(v) / 6.0
+    try:
+        grid._cell_volumes = out
+    except AttributeError:
+        pass
     return out
 
 
@@ -352,9 +367,10 @@ def write_report(res, out_dir, labels):
         f.write(doc)
 
 
-def run(path, out_dir=None, cutoffs=(), zones=None, facies_property=None, weight="volume", exceedance=False):
-    folder = unpack(path)
-    model = read_rescue(folder)
+def run(path, out_dir=None, cutoffs=(), zones=None, facies_property=None, weight="volume", exceedance=False, model=None):
+    """Compute statistics and write the report. Pass an already read model to skip reading it again."""
+    if model is None:
+        model = read_rescue(unpack(path))
     g = model.grids[0]
     cuts = [parse_cutoff(c, g.property_names) for c in cutoffs]
     res = compute(model, cuts, zones, facies_property, weight, exceedance)
