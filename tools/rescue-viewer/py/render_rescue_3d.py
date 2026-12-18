@@ -33,6 +33,36 @@ def _surface(xyz, step):
                 xyz=[None if np.isnan(x) else round(float(x), 1) for x in s.reshape(-1)])
 
 
+def _zone_faces(g, act, chunk=10):
+    """Per zone: columns with active cells, top face of the topmost and base face of the bottommost
+    active cell, and gross thickness (mean top z minus mean base z)."""
+    ni, nj, nk = g.shape
+    out = {}
+    for z in g.zones:
+        k0, k1 = int(z["k_bottom"]), int(z["k_top"])  # K counts from the base: k_bottom <= k_top
+        za = act[k0:k1 + 1]
+        has = za.any(0)
+        if not has.any():
+            continue
+        jj, ii = np.nonzero(has)
+        ktop = k0 + (za.shape[0] - 1 - np.argmax(za[::-1, jj, ii], 0))
+        kbot = k0 + np.argmax(za[:, jj, ii], 0)
+        top = np.full((len(ii), 4, 3), np.nan, np.float32)
+        base = np.full((len(ii), 4, 3), np.nan, np.float32)
+        for c0 in range(k0, k1 + 1, chunk):
+            c1 = min(k1 + 1, c0 + chunk)
+            sel_t = (ktop >= c0) & (ktop < c1)
+            sel_b = (kbot >= c0) & (kbot < c1)
+            if not (sel_t.any() or sel_b.any()):
+                continue
+            c = g.corners((c0, c1))  # (n, nj, ni, 8, 3)
+            top[sel_t] = c[ktop[sel_t] - c0, jj[sel_t], ii[sel_t], 4:8]
+            base[sel_b] = c[kbot[sel_b] - c0, jj[sel_b], ii[sel_b], 0:4]
+        thick = np.nan_to_num(np.abs(np.nanmean(top[..., 2], 1) - np.nanmean(base[..., 2], 1)))
+        out[z["name"]] = dict(jj=jj, ii=ii, k0=k0, k1=k1, top=top, base=base, thick=thick)
+    return out
+
+
 def build_data(model, layer_step=3, min_cells=1500, horizon_step=4):
     g = model.grids[0]
     ni, nj, nk = g.shape
@@ -63,30 +93,67 @@ def build_data(model, layer_step=3, min_cells=1500, horizon_step=4):
     for k in ks:
         jj, ii = np.nonzero(act[k])
         tops[k] = (jj, ii, g.corners((k, k + 1))[0][jj, ii, 4:8, :])
-    pts = np.concatenate([t[2].reshape(-1, 3) for t in tops.values()])
+    zfaces = _zone_faces(g, act)
+    pts = np.concatenate([t[2].reshape(-1, 3) for t in tops.values()]
+                         + [f[k].reshape(-1, 3) for f in zfaces.values() for k in ("top", "base")])
     lo, hi = np.nanmin(pts, 0), np.nanmax(pts, 0)
     span = np.where(hi - lo > 0, hi - lo, 1)
+    quant = lambda xyz: np.round((np.nan_to_num(xyz, nan=0) - lo) / span * 65535).clip(0, 65535).astype("<u2")
+
+    def encode(e, v):
+        bad = np.isnan(v)
+        if e["kind"] == "cont":
+            w = np.nan_to_num(v, nan=1.0)
+            w = np.log10(np.clip(w, 1e-6, None)) if e["log"] else w
+            u = np.round((w - e["min"]) / (e["max"] - e["min"]) * 254).clip(0, 254)
+        else:
+            u = np.nan_to_num(v, nan=255).clip(0, 254)
+        return np.where(bad, 255, u).astype(np.uint8)
+
     layers, blobs = [], {}
     for k in ks:
         jj, ii, top = tops.pop(k)
-        q = np.round((np.nan_to_num(top, nan=0) - lo) / span * 65535).clip(0, 65535).astype("<u2")
-        cols = []
-        for e in enc:
-            v = props[e["name"]][k, jj, ii]
-            bad = np.isnan(v)
-            if e["kind"] == "cont":
-                w = np.nan_to_num(v, nan=1.0)
-                w = np.log10(np.clip(w, 1e-6, None)) if e["log"] else w
-                u = np.round((w - e["min"]) / (e["max"] - e["min"]) * 254).clip(0, 254)
-            else:
-                u = np.nan_to_num(v, nan=255).clip(0, 254)
-            cols.append(np.where(bad, 255, u).astype(np.uint8))
-        buf = (np.int32(len(ii)).tobytes() + np.stack([ii, jj], 1).astype("<u2").tobytes() + q.tobytes()
+        cols = [encode(e, props[e["name"]][k, jj, ii]) for e in enc]
+        buf = (np.int32(len(ii)).tobytes() + np.stack([ii, jj], 1).astype("<u2").tobytes() + quant(top).tobytes()
                + (np.stack(cols, 1).tobytes() if cols else b""))
         fn = f"layer_{k:03d}"
         blobs[fn] = base64.b64encode(gzip.compress(buf, 6)).decode()
         valid = [int(np.count_nonzero(c != 255)) for c in cols]
         layers.append(dict(k=int(k), file=fn, zone=g.zone_of_layer(k) or "", cells=int(len(ii)), valid=valid))
+
+    # zones: top and base surface of each zone, coloured by the column average over the zone
+    zones_out = []
+    thick_all = np.concatenate([f["thick"] for f in zfaces.values()]) if zfaces else np.zeros(0)
+    tmax = float(np.percentile(thick_all, 99.5)) if thick_all.size else 1.0
+    thick = dict(min=0.0, max=tmax if tmax > 0 else 1.0)
+    for zi, (name, f) in enumerate(zfaces.items()):
+        jj, ii, k0, k1 = f["jj"], f["ii"], f["k0"], f["k1"]
+        cols = []
+        for e in enc:
+            a = props[e["name"]][k0:k1 + 1, jj, ii]  # (nkz, n)
+            m = act[k0:k1 + 1, jj, ii] & ~np.isnan(a)
+            if e["kind"] == "cont":
+                w = np.log10(np.clip(np.where(m, a, 1.0), 1e-6, None)) if e["log"] else np.where(m, a, 0.0)
+                n = m.sum(0)
+                with np.errstate(invalid="ignore", divide="ignore"):
+                    mean = np.where(n > 0, (w * m).sum(0) / n, np.nan)
+                v = 10 ** mean if e["log"] else mean  # log properties: geometric mean
+            else:
+                v = np.full(len(ii), np.nan)
+                codes = np.array(e["codes"])
+                if codes.size:
+                    counts = np.stack([((a == c) & m).sum(0) for c in codes])  # most frequent code
+                    v = np.where(counts.sum(0) > 0, codes[counts.argmax(0)].astype(float), np.nan)
+            cols.append(encode(e, v.astype(np.float64)))
+        zmax = float(np.percentile(f["thick"], 99.5)) if f["thick"].size else 0.0
+        zmax = zmax if zmax > 0 else 1.0  # thickness colour range per zone, for contrast
+        cols.append(np.round(np.clip(f["thick"] / zmax, 0, 1) * 254).astype(np.uint8))
+        buf = (np.int32(len(ii)).tobytes() + np.stack([ii, jj], 1).astype("<u2").tobytes()
+               + quant(f["top"]).tobytes() + quant(f["base"]).tobytes() + np.stack(cols, 1).tobytes())
+        fn = f"zone_{zi:02d}"
+        blobs[fn] = base64.b64encode(gzip.compress(buf, 6)).decode()
+        zones_out.append(dict(name=name, file=fn, k_top=int(k1), k_bottom=int(k0), columns=int(len(ii)), thick_max=zmax,
+                              valid=[int(np.count_nonzero(c != 255)) for c in cols[:-1]]))
     wells = []
     for name, w in model.wells.items():
         p = np.asarray(w["xyz"], np.float64)
@@ -102,6 +169,7 @@ def build_data(model, layer_step=3, min_cells=1500, horizon_step=4):
     zones = [dict(unit=z["name"], top=z["k_top"], bottom=z["k_bottom"]) for z in g.zones] or [dict(unit="all", top=nk - 1, bottom=0)]
     meta = dict(model=model.name, origin=list(model.origin), cells=[ni, nj, nk], active=int(act.sum()),
                 lo=lo.tolist(), hi=hi.tolist(), zones=zones, props=enc, layers=layers, wells=wells,
+                zone_views=zones_out, thickness=thick,
                 faults=[dict(name=n, **_surface(s, 1)) for n, ss in model.faults.items() for s in ss],
                 horizons=[dict(name=n, **_surface(s, horizon_step)) for n, ss in model.horizons.items() for s in ss])
     return dict(model=meta, layers=blobs)
