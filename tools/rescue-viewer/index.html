@@ -111,12 +111,13 @@ input[type=text]{width:100%;min-height:44px;padding:8px 10px;border:1px solid va
     <div id="controls" hidden>
     <div class="facts" id="facts"></div>
     <label for="mode">View</label>
-    <select id="mode"><option value="layer">Grid layer</option><option value="zone">Zone: top surface, zone averages</option></select>
+    <select id="mode"><option value="layer">Grid layer</option><option value="zone">Zone: top surface, zone averages</option><option value="cube">Whole cube: all layers</option></select>
     <div id="layerBox"><label for="layer">Grid layer (K, counted from the base)</label>
     <select id="layer"></select></div>
     <div id="zoneBox" hidden><label for="zoneSel">Zone</label>
     <select id="zoneSel"></select>
     <label class="tog" style="margin-top:8px"><input type="checkbox" id="showBase" checked>Show zone base</label></div>
+    <div id="cubeBox" hidden><label>Zones in the cube</label><div class="row" id="cubeZones" style="margin-top:4px"></div></div>
     <label for="prop">Colour by</label>
     <select id="prop"></select>
     <div id="legend"></div>
@@ -289,6 +290,27 @@ async function loadZone(Z) {
   paint();
   $('status').textContent = 'Zone ' + Z.name + ' (K ' + (Z.k_bottom + 1) + '–' + (Z.k_top + 1) + ') · ' + n.toLocaleString() + ' columns · colour = average over the zone · drag to rotate';
 }
+async function loadCube() {
+  const pickz = [...document.querySelectorAll('#cubeZones input')].filter(x => x.checked).map(x => M.cube[+x.value]);
+  clearMeshes(); layerData = null;
+  if (!pickz.length) { $('status').textContent = 'Whole cube · tick at least one zone'; return; }
+  $('status').textContent = 'Loading the whole cube…';
+  const np = M.props.length, parts = [];
+  for (const Z of pickz) {
+    const buf = cache[Z.file] || (cache[Z.file] = await getBin('data/' + Z.file));
+    const n = new Int32Array(buf, 0, 1)[0];
+    parts.push({ n, ijk: new Uint16Array(buf, 4, 3 * n), q: new Uint16Array(buf, 4 + 6 * n, 12 * n), cols: new Uint8Array(buf, 4 + 30 * n, np * n) });
+  }
+  const n = parts.reduce((s, x) => s + x.n, 0), ijk = new Uint16Array(3 * n), q = new Uint16Array(12 * n), cols = new Uint8Array(np * n);
+  let o = 0; for (const x of parts) { ijk.set(x.ijk, 3 * o); q.set(x.q, 12 * o); cols.set(x.cols, np * o); o += x.n; }
+  clearMeshes();
+  gridMesh = quadMesh(decodePos(q, 4 * n), n, new THREE.MeshLambertMaterial({ vertexColors: true, side: THREE.DoubleSide }));
+  world.add(gridMesh);
+  layerData = { kind: 'cube', n, ijk, cols, np };
+  paint();
+  $('status').textContent = 'Whole cube · ' + (pickz.length === M.cube.length ? 'all zones' : pickz.map(z => z.name).join(', ')) + ' · ' + n.toLocaleString() + ' outer cell faces · drag to rotate';
+}
+const zoneOfK = k => { const z = M.zones.find(z => k >= z.bottom && k <= z.top); return z ? z.unit : ''; };
 function propIndex() { const v = $('prop').value; return v === 'thick' ? -1 : +v; }
 function paint() {
   if (!layerData) return;
@@ -335,8 +357,12 @@ function pick(ev) {
   const hit = gridMesh && ray.intersectObject(gridMesh)[0];
   const box = $('pick');
   if (!hit) { box.style.display = 'none'; return; }
-  const c = Math.floor(hit.faceIndex / 2), { ij, cols, np, L, Z, kind } = layerData;
-  if (kind === 'zone') {
+  const c = Math.floor(hit.faceIndex / 2), { ij, ijk, cols, np, L, Z, kind } = layerData;
+  if (kind === 'cube') {
+    const k = ijk[3 * c + 2];
+    box.innerHTML = `<b>Cell I ${ijk[3 * c] + 1}, J ${ijk[3 * c + 1] + 1}, K ${k + 1}</b> · ${esc(zoneOfK(k))}<br>` +
+      M.props.map((e, i) => `${esc(e.name)}: ${esc(valueText(e, cols[c * np + i]))}`).join('<br>');
+  } else if (kind === 'zone') {
     const how = e => e.kind === 'cat' ? 'most common' : e.log ? 'geometric mean' : 'mean';
     box.innerHTML = `<b>Column I ${ij[2 * c] + 1}, J ${ij[2 * c + 1] + 1}</b> · zone ${esc(Z.name)}<br>` +
       M.props.map((e, i) => `${esc(e.name)} (${how(e)}): ${esc(valueText(e, cols[c * np + i]))}`).join('<br>') +
@@ -369,7 +395,11 @@ async function start(data) {
   const ZV = M.zone_views || [];
   $('zoneSel').innerHTML = ZV.map((z, i) => `<option value="${i}">${esc(z.name)} · K ${z.k_bottom + 1}–${z.k_top + 1} · ${z.columns.toLocaleString()} columns</option>`).join('');
   { let bz = 0; ZV.forEach((z, i) => { if ((z.valid[dp] || 0) > (ZV[bz].valid[dp] || 0)) bz = i; }); $('zoneSel').value = String(bz); }
-  lastProp = $('prop').value; $('mode').value = 'layer'; $('mode').disabled = !ZV.length; setMode('layer', false);
+  lastProp = $('prop').value;
+  $('mode').innerHTML = '<option value="layer">Grid layer</option>' + (ZV.length ? '<option value="zone">Zone: top surface, zone averages</option>' : '') + (M.cube ? '<option value="cube">Whole cube: all layers</option>' : '');
+  $('mode').value = 'layer';
+  $('cubeZones').innerHTML = (M.cube || []).map((z, i) => `<label class="tog"><input type="checkbox" value="${i}" checked>${esc(z.name)}</label>`).join('');
+  $('mode').disabled = $('mode').options.length < 2; setMode('layer', false);
   $('note').textContent = `Grey cells have no value for the chosen property. Local coordinates in metres; the model origin is at E ${M.origin[0].toFixed(1)}, N ${M.origin[1].toFixed(1)}. ${M.layers.length} of ${nk} layers are included here (a sample of layers with enough active cells). Read with a pure-Python reader running in your browser (Pyodide); your files never leave this computer.`;
   buildWells(); buildFaults(); buildHorizons(); applyExag(); resetView();
   $('zoneBoxes').innerHTML = M.zones.map(z => `<label class="tog"><input type="checkbox" value="${esc(z.unit)}" checked>${esc(z.unit)}</label>`).join('');
@@ -385,16 +415,17 @@ let lastProp = '0';
 $('prop').addEventListener('change', () => { if ($('prop').value !== 'thick') lastProp = $('prop').value; });
 function setMode(mode, load = true) {
   const zone = mode === 'zone';
-  $('layerBox').hidden = zone; $('zoneBox').hidden = !zone;
+  $('layerBox').hidden = mode !== 'layer'; $('zoneBox').hidden = !zone; $('cubeBox').hidden = mode !== 'cube';
   const t = $('prop').querySelector('option[value="thick"]');
   if (zone && !t) $('prop').insertAdjacentHTML('beforeend', '<option value="thick">Zone thickness</option>');
   if (!zone && t) { if ($('prop').value === 'thick') $('prop').value = lastProp; t.remove(); }
   if (!load) return;
-  (zone ? loadZone(M.zone_views[+$('zoneSel').value]) : loadLayer(M.layers[+$('layer').value]))
+  (mode === 'cube' ? loadCube() : zone ? loadZone(M.zone_views[+$('zoneSel').value]) : loadLayer(M.layers[+$('layer').value]))
     .catch(err => $('status').textContent = 'Could not load: ' + err.message);
 }
 $('mode').addEventListener('change', e => setMode(e.target.value));
 $('zoneSel').addEventListener('change', () => loadZone(M.zone_views[+$('zoneSel').value]).catch(err => $('status').textContent = 'Could not load zone: ' + err.message));
+$('cubeZones').addEventListener('change', () => loadCube().catch(err => $('status').textContent = 'Could not load the cube: ' + err.message));
 $('showBase').addEventListener('change', e => { if (baseMesh) baseMesh.visible = e.target.checked; });
 $('exag').addEventListener('input', applyExag);
 $('showWells').addEventListener('change', e => { wellGroup.visible = e.target.checked; nameGroup.visible = e.target.checked && $('showNames').checked; });
@@ -406,7 +437,7 @@ stage.addEventListener('pointerdown', e => down = [e.clientX, e.clientY]);
 stage.addEventListener('pointerup', e => { if (down && Math.hypot(e.clientX - down[0], e.clientY - down[1]) < 5) pick(e); down = null; });
 
 // ---- opening a model: files are read by Python (Pyodide) in a worker; nothing is uploaded ----
-const APP_VERSION = '5';  // bump when py/ or worker.mjs change, so browsers fetch the new code
+const APP_VERSION = '6';  // bump when py/ or worker.mjs change, so browsers fetch the new code
 let worker = null, busy = false;
 const MAIN = /\.bin$/i, PART = /\.bin(\.\d+)?$/i;
 function progress(text, err) { const p = $('progress'); p.textContent = text; p.classList.toggle('err', !!err); }
