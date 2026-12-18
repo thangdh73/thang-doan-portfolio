@@ -11,7 +11,7 @@ async function boot() {
   post('status', 'Loading NumPy…');
   await py.loadPackage('numpy');
   py.FS.mkdirTree('/app');
-  for (const f of ['rescue_reader.py', 'render_rescue_3d.py', 'web_entry.py']) {
+  for (const f of ['rescue_reader.py', 'render_rescue_3d.py', 'rescue_stats.py', 'web_entry.py']) {
     const r = await fetch(new URL('py/' + f, base));
     if (!r.ok) throw new Error('could not load ' + f);
     py.FS.writeFile('/app/' + f, await r.text());
@@ -34,14 +34,19 @@ function clean(dir) {
 self.onmessage = async ({ data }) => {
   try {
     await boot();
+    if (data.cmd === 'stats') {
+      post('status', 'Computing statistics (cell volumes, zones, facies)…');
+      const json = py.globals.get('web_entry').stats(data.cutoffs || '', data.zones || '', data.weight || 'volume', !!data.exceedance);
+      post('stats', json);
+      return;
+    }
     clean('/work'); py.FS.mkdirTree('/work');
     post('status', 'Copying ' + data.files.length + ' files into the reader…');
     for (const f of data.files) py.FS.writeFile('/work/' + f.name, new Uint8Array(f.buf));
     const target = data.main ? '/work/' + data.main : '/work/' + data.files[0].name;
     post('status', 'Reading the RESCUE model…');
     const json = py.globals.get('web_entry').run(target, data.layerStep || 3);
-    clean('/work');
-    post('done', json);
+    post('done', json);  // files stay in /work so statistics can run without choosing them again
   } catch (err) {
     post('error', String(err && err.message || err).split('\n').filter(Boolean).slice(-3).join(' '));
   }

@@ -20,3 +20,5 @@ assets/projects/marko-pptx-extract-report.json
 assets/projects/marko-reservoir-modeling-portfolio.pptx
 
 .env*
+__pycache__/
+*.pyc
