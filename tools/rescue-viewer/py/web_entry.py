@@ -35,10 +35,17 @@ def stats(cutoffs="", zones="", weight="volume", exceedance=False):
     if os.path.isdir(out):
         for f in os.listdir(out):
             os.remove(os.path.join(out, f))
+    import time
+    t0 = time.perf_counter()
+    if weight == "volume" and _folder.get("model") is not None:
+        rescue_stats.cell_volumes(_folder["model"].grids[0])  # cached after the first run
+    t1 = time.perf_counter()
     out, res = rescue_stats.run(_folder["path"], out, cuts, zl, None, weight, bool(exceedance), model=_folder.get("model"))
     buf = io.BytesIO()
     with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:
         for f in sorted(os.listdir(out)):
             z.write(os.path.join(out, f), f)
     report = open(os.path.join(out, "report.html"), encoding="utf-8").read()
-    return json.dumps(dict(report=report, zip=base64.b64encode(buf.getvalue()).decode()))
+    t2 = time.perf_counter()
+    return json.dumps(dict(report=report, zip=base64.b64encode(buf.getvalue()).decode(),
+                           timing=dict(volumes=t1 - t0, stats=t2 - t1)))

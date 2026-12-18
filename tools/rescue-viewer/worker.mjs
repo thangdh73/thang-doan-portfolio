@@ -12,7 +12,7 @@ async function boot() {
   await py.loadPackage('numpy');
   py.FS.mkdirTree('/app');
   for (const f of ['rescue_reader.py', 'render_rescue_3d.py', 'rescue_stats.py', 'web_entry.py']) {
-    const r = await fetch(new URL('py/' + f, base));
+    const r = await fetch(new URL('py/' + f + '?v=' + (new URL(import.meta.url).searchParams.get('v') || '0'), base));
     if (!r.ok) throw new Error('could not load ' + f);
     py.FS.writeFile('/app/' + f, await r.text());
   }

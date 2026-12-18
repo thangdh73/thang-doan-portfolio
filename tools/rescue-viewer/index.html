@@ -66,7 +66,7 @@ button{min-height:44px;padding:0 14px;border-radius:8px;border:1px solid var(--l
 #statsView .bar b{font:700 16px "Space Grotesk",sans-serif;margin-right:auto}
 #statsView .bar a,#statsView .bar button{min-height:36px;display:inline-flex;align-items:center;padding:0 12px;border-radius:8px;border:1px solid #3a4546;background:transparent;color:#eef1f0;font:600 13px Inter,sans-serif;text-decoration:none;cursor:pointer}
 #statsView .bar a.primary{background:#b8f5d0;color:#0b0d0e;border-color:#b8f5d0}
-#statsView iframe{flex:1;border:0;width:100%;background:#fff}
+#statsBody{flex:1;overflow:auto;background:#fff;color:#111}
 h2.sub{font:700 20px/1.2 "Space Grotesk",sans-serif;margin:24px 0 4px;padding-top:16px;border-top:1px solid var(--line)}
 input[type=text]{width:100%;min-height:44px;padding:8px 10px;border:1px solid var(--line);border-radius:8px;background:var(--bg);color:var(--ink);font-size:16px}
 #zoneBoxes .tog{min-height:36px;font-weight:500}
@@ -82,7 +82,7 @@ input[type=text]{width:100%;min-height:44px;padding:8px 10px;border:1px solid va
     <div id="pick"></div><div id="status"></div>
     <div id="statsView" hidden>
       <div class="bar"><b>Statistics</b><a id="dlZip" class="primary" download="rescue_statistics.zip" href="#">Download CSVs (.zip)</a><a id="openTab" href="#" target="_blank" rel="noopener">Open in new tab</a><button id="closeStats" type="button">Back to 3D view</button></div>
-      <iframe id="statsFrame" sandbox title="Statistics report"></iframe>
+      <div id="statsBody" role="document" aria-label="Statistics report"></div>
     </div>
     <div id="open">
       <div class="drop" id="drop">
@@ -336,6 +336,7 @@ stage.addEventListener('pointerdown', e => down = [e.clientX, e.clientY]);
 stage.addEventListener('pointerup', e => { if (down && Math.hypot(e.clientX - down[0], e.clientY - down[1]) < 5) pick(e); down = null; });
 
 // ---- opening a model: files are read by Python (Pyodide) in a worker; nothing is uploaded ----
+const APP_VERSION = '4';  // bump when py/ or worker.mjs change, so browsers fetch the new code
 let worker = null, busy = false;
 const MAIN = /\.bin$/i, PART = /\.bin(\.\d+)?$/i;
 function progress(text, err) { const p = $('progress'); p.textContent = text; p.classList.toggle('err', !!err); }
@@ -356,7 +357,7 @@ async function openFiles(files) {
   try {
     progress('Reading ' + use.length + ' file' + (use.length > 1 ? 's' : '') + '…');
     const payload = await Promise.all(use.map(async f => ({ name: f.name, buf: await f.arrayBuffer() })));
-    if (!worker) worker = new Worker('worker.mjs', { type: 'module' });
+    if (!worker) worker = new Worker('worker.mjs?v=' + APP_VERSION, { type: 'module' });
     const json = await new Promise((resolve, reject) => {
       worker.onmessage = ({ data }) => {
         if (data.type === 'status') progress(data.value);
@@ -422,12 +423,21 @@ async function runStats() {
     const repUrl = URL.createObjectURL(new Blob([r.report], { type: 'text/html' }));
     statsUrls = [zipUrl, repUrl];
     $('dlZip').href = zipUrl; $('openTab').href = repUrl;
-    $('statsFrame').srcdoc = r.report;
+    showReport(r.report);
     $('statsView').hidden = false; $('showStats').hidden = false;
-    statsMsg('Done in ' + Math.round((performance.now() - t0) / 1000) + ' s.');
+    const tm = r.timing || {};
+    statsMsg('Done in ' + Math.round((performance.now() - t0) / 1000) + ' s' + (tm.volumes > 0.5 ? ' (cell volumes ' + tm.volumes.toFixed(0) + ' s, statistics ' + tm.stats.toFixed(0) + ' s)' : '') + '.');
   } catch (err) {
     statsMsg('Could not compute statistics: ' + err.message, true);
   } finally { busy = false; $('runStats').disabled = false; }
+}
+function showReport(html) {
+  // the report is our own generated HTML (all model text escaped, no scripts); shown in a shadow root
+  const doc = new DOMParser().parseFromString(html, 'text/html');
+  const css = Array.from(doc.querySelectorAll('style')).map(st => st.textContent).join('\n').replace(/(^|})\s*body\s*\{/g, '$1 .wrap{');
+  const host = $('statsBody'), root = host.shadowRoot || host.attachShadow({ mode: 'open' });
+  root.innerHTML = '<style>' + css + '</style><div class="wrap">' + doc.body.innerHTML + '</div>';
+  host.scrollTop = 0;
 }
 function statsMsg(t, err) { const p = $('statsMsg'); p.textContent = t; p.classList.toggle('err', !!err); }
 $('runStats').addEventListener('click', runStats);
