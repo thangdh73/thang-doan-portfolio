@@ -110,8 +110,13 @@ input[type=text]{width:100%;min-height:44px;padding:8px 10px;border:1px solid va
     </div>
     <div id="controls" hidden>
     <div class="facts" id="facts"></div>
-    <label for="layer">Grid layer (K, counted from the base)</label>
-    <select id="layer"></select>
+    <label for="mode">View</label>
+    <select id="mode"><option value="layer">Grid layer</option><option value="zone">Zone: top surface, zone averages</option></select>
+    <div id="layerBox"><label for="layer">Grid layer (K, counted from the base)</label>
+    <select id="layer"></select></div>
+    <div id="zoneBox" hidden><label for="zoneSel">Zone</label>
+    <select id="zoneSel"></select>
+    <label class="tog" style="margin-top:8px"><input type="checkbox" id="showBase" checked>Show zone base</label></div>
     <label for="prop">Colour by</label>
     <select id="prop"></select>
     <div id="legend"></div>
@@ -149,7 +154,7 @@ const CATS = ['#e6194b','#3cb44b','#ffe119','#4363d8','#f58231','#911eb4','#46f0
 const ramp = t => { t = Math.min(1, Math.max(0, t)) * (RAMP.length - 1); const i = Math.min(RAMP.length - 2, Math.floor(t)), f = t - i, a = RAMP[i], b = RAMP[i + 1]; return [0,1,2].map(c => (a[c] + (b[c] - a[c]) * f) / 255); };
 const hex = h => { const n = parseInt(h.slice(1), 16); return [(n >> 16 & 255) / 255, (n >> 8 & 255) / 255, (n & 255) / 255]; };
 
-let M, DATA, scene, camera, renderer, controls, world, gridMesh, wellGroup, faultGroup, nameGroup, horizonGroup, layerData = null, cache = {};
+let M, DATA, baseMesh = null, scene, camera, renderer, controls, world, gridMesh, wellGroup, faultGroup, nameGroup, horizonGroup, layerData = null, cache = {};
 const stage = $('stage');
 
 async function getBin(url) {
@@ -240,17 +245,55 @@ async function loadLayer(L) {
   g.setAttribute('position', new THREE.BufferAttribute(pos, 3));
   g.setAttribute('color', new THREE.BufferAttribute(new Float32Array(12 * n), 3));
   g.setIndex(new THREE.BufferAttribute(index, 1)); g.computeVertexNormals();
-  if (gridMesh) { world.remove(gridMesh); gridMesh.geometry.dispose(); }
+  clearMeshes();
   gridMesh = new THREE.Mesh(g, new THREE.MeshLambertMaterial({ vertexColors: true, side: THREE.DoubleSide }));
   world.add(gridMesh);
-  layerData = { L, n, ij, cols, np };
+  layerData = { kind: 'layer', L, n, ij, cols, np };
   paint();
   $('status').textContent = 'Layer K=' + (L.k + 1) + ' of ' + M.cells[2] + ' · zone ' + L.zone + ' · ' + n.toLocaleString() + ' active cells · drag to rotate, scroll to zoom';
 }
 
+function decodePos(q, count) {
+  const pos = new Float32Array(3 * count), sc = [0, 1, 2].map(a => M.hi[a] - M.lo[a]);
+  for (let c = 0; c < count; c++) {
+    const p = P(M.lo[0] + q[3 * c] / 65535 * sc[0], M.lo[1] + q[3 * c + 1] / 65535 * sc[1], M.lo[2] + q[3 * c + 2] / 65535 * sc[2]);
+    pos[3 * c] = p[0]; pos[3 * c + 1] = p[1]; pos[3 * c + 2] = p[2];
+  }
+  return pos;
+}
+function quadMesh(pos, n, material) {
+  const index = new Uint32Array(6 * n);
+  for (let c = 0; c < n; c++) { const b = 4 * c; index.set([b, b + 1, b + 2, b, b + 2, b + 3], 6 * c); }
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+  g.setAttribute('color', new THREE.BufferAttribute(new Float32Array(pos.length), 3));
+  g.setIndex(new THREE.BufferAttribute(index, 1)); g.computeVertexNormals();
+  return new THREE.Mesh(g, material);
+}
+function clearMeshes() {
+  for (const m of [gridMesh, baseMesh]) if (m) { world.remove(m); m.geometry.dispose(); }
+  gridMesh = baseMesh = null;
+}
+async function loadZone(Z) {
+  $('status').textContent = 'Loading zone ' + Z.name + '…';
+  const buf = cache[Z.file] || (cache[Z.file] = await getBin('data/' + Z.file));
+  const n = new Int32Array(buf, 0, 1)[0], np = M.props.length + 1;
+  const ij = new Uint16Array(buf, 4, 2 * n), qt = new Uint16Array(buf, 4 + 4 * n, 12 * n), qb = new Uint16Array(buf, 4 + 28 * n, 12 * n);
+  const cols = new Uint8Array(buf, 4 + 52 * n, np * n);
+  clearMeshes();
+  gridMesh = quadMesh(decodePos(qt, 4 * n), n, new THREE.MeshLambertMaterial({ vertexColors: true, side: THREE.DoubleSide }));
+  baseMesh = quadMesh(decodePos(qb, 4 * n), n, new THREE.MeshLambertMaterial({ color: 0x8a9496, side: THREE.DoubleSide, transparent: true, opacity: 0.35, depthWrite: false }));
+  baseMesh.visible = $('showBase').checked;
+  world.add(gridMesh, baseMesh);
+  layerData = { kind: 'zone', Z, n, ij, cols, np };
+  paint();
+  $('status').textContent = 'Zone ' + Z.name + ' (K ' + (Z.k_bottom + 1) + '–' + (Z.k_top + 1) + ') · ' + n.toLocaleString() + ' columns · colour = average over the zone · drag to rotate';
+}
+function propIndex() { const v = $('prop').value; return v === 'thick' ? -1 : +v; }
 function paint() {
   if (!layerData) return;
-  const pi = +$('prop').value, e = M.props[pi], { n, cols, np } = layerData;
+  const pv = propIndex(), { n, cols, np } = layerData;
+  const pi = pv < 0 ? np - 1 : pv, e = pv < 0 ? { name: 'Zone thickness', kind: 'cont', log: false, min: 0, max: layerData.Z ? layerData.Z.thick_max : M.thickness.max, unit: 'm' } : M.props[pv];
   const col = gridMesh.geometry.attributes.color.array, grey = [0.35, 0.37, 0.38];
   for (let c = 0; c < n; c++) {
     const u = cols[c * np + pi];
@@ -265,13 +308,14 @@ const valueText = (e, u) => {
   if (u === 255) return 'no value';
   if (e.kind === 'cat') return (e.labels && e.labels[u] ? e.labels[u] + ' (' + u + ')' : 'code ' + u);
   const w = e.min + u / 254 * (e.max - e.min);
+  if (e.unit) return w.toFixed(1) + ' ' + e.unit;
   return e.log ? (10 ** w).toFixed(1) + ' mD' : w.toFixed(3);
 };
 
 function legend(e) {
   if (e.kind === 'cont') {
     const stops = RAMP.map((c, i) => `rgb(${c}) ${i / (RAMP.length - 1) * 100}%`).join(',');
-    const lo = e.log ? (10 ** e.min).toFixed(0) + ' mD' : e.min.toFixed(2), hi = e.log ? (10 ** e.max).toFixed(0) + ' mD' : e.max.toFixed(2);
+    const lo = e.unit ? e.min.toFixed(0) + ' ' + e.unit : e.log ? (10 ** e.min).toFixed(0) + ' mD' : e.min.toFixed(2), hi = e.unit ? e.max.toFixed(0) + ' ' + e.unit : e.log ? (10 ** e.max).toFixed(0) + ' mD' : e.max.toFixed(2);
     $('legend').innerHTML = `<div class="ramp" style="background:linear-gradient(90deg,${stops})"></div><div class="ends"><span>${lo}</span><span>${e.log ? 'log scale' : ''}</span><span>${hi}</span></div>`;
   } else {
     $('legend').innerHTML = '<div class="cats">' + e.codes.map((c, i) => `<span><i style="background:${CATS[i % CATS.length]}"></i>${esc(e.labels && e.labels[c] ? e.labels[c] : c)}</span>`).join('') + '</div>';
@@ -291,9 +335,16 @@ function pick(ev) {
   const hit = gridMesh && ray.intersectObject(gridMesh)[0];
   const box = $('pick');
   if (!hit) { box.style.display = 'none'; return; }
-  const c = Math.floor(hit.faceIndex / 2), { ij, cols, np, L } = layerData;
-  box.innerHTML = `<b>Cell I ${ij[2 * c] + 1}, J ${ij[2 * c + 1] + 1}, K ${L.k + 1}</b> · ${esc(L.zone)}<br>` +
-    M.props.map((e, i) => `${esc(e.name)}: ${esc(valueText(e, cols[c * np + i]))}`).join('<br>');
+  const c = Math.floor(hit.faceIndex / 2), { ij, cols, np, L, Z, kind } = layerData;
+  if (kind === 'zone') {
+    const how = e => e.kind === 'cat' ? 'most common' : e.log ? 'geometric mean' : 'mean';
+    box.innerHTML = `<b>Column I ${ij[2 * c] + 1}, J ${ij[2 * c + 1] + 1}</b> · zone ${esc(Z.name)}<br>` +
+      M.props.map((e, i) => `${esc(e.name)} (${how(e)}): ${esc(valueText(e, cols[c * np + i]))}`).join('<br>') +
+      `<br>Thickness: ${(cols[c * np + np - 1] / 254 * Z.thick_max).toFixed(1)} m`;
+  } else {
+    box.innerHTML = `<b>Cell I ${ij[2 * c] + 1}, J ${ij[2 * c + 1] + 1}, K ${L.k + 1}</b> · ${esc(L.zone)}<br>` +
+      M.props.map((e, i) => `${esc(e.name)}: ${esc(valueText(e, cols[c * np + i]))}`).join('<br>');
+  }
   box.style.display = 'block';
 }
 
@@ -315,6 +366,10 @@ async function start(data) {
   const dp = +$('prop').value; const score = L => (L.valid ? L.valid[dp] : L.cells);
   let best = 0; M.layers.forEach((L, i) => { if (score(L) > score(M.layers[best])) best = i; }); const start = best;
   $('layer').value = String(start >= 0 ? start : 0);
+  const ZV = M.zone_views || [];
+  $('zoneSel').innerHTML = ZV.map((z, i) => `<option value="${i}">${esc(z.name)} · K ${z.k_bottom + 1}–${z.k_top + 1} · ${z.columns.toLocaleString()} columns</option>`).join('');
+  { let bz = 0; ZV.forEach((z, i) => { if ((z.valid[dp] || 0) > (ZV[bz].valid[dp] || 0)) bz = i; }); $('zoneSel').value = String(bz); }
+  lastProp = $('prop').value; $('mode').value = 'layer'; $('mode').disabled = !ZV.length; setMode('layer', false);
   $('note').textContent = `Grey cells have no value for the chosen property. Local coordinates in metres; the model origin is at E ${M.origin[0].toFixed(1)}, N ${M.origin[1].toFixed(1)}. ${M.layers.length} of ${nk} layers are included here (a sample of layers with enough active cells). Read with a pure-Python reader running in your browser (Pyodide); your files never leave this computer.`;
   buildWells(); buildFaults(); buildHorizons(); applyExag(); resetView();
   $('zoneBoxes').innerHTML = M.zones.map(z => `<label class="tog"><input type="checkbox" value="${esc(z.unit)}" checked>${esc(z.unit)}</label>`).join('');
@@ -326,6 +381,21 @@ async function start(data) {
 
 $('layer').addEventListener('change', () => loadLayer(M.layers[+$('layer').value]).catch(err => $('status').textContent = 'Could not load layer: ' + err.message));
 $('prop').addEventListener('change', paint);
+let lastProp = '0';
+$('prop').addEventListener('change', () => { if ($('prop').value !== 'thick') lastProp = $('prop').value; });
+function setMode(mode, load = true) {
+  const zone = mode === 'zone';
+  $('layerBox').hidden = zone; $('zoneBox').hidden = !zone;
+  const t = $('prop').querySelector('option[value="thick"]');
+  if (zone && !t) $('prop').insertAdjacentHTML('beforeend', '<option value="thick">Zone thickness</option>');
+  if (!zone && t) { if ($('prop').value === 'thick') $('prop').value = lastProp; t.remove(); }
+  if (!load) return;
+  (zone ? loadZone(M.zone_views[+$('zoneSel').value]) : loadLayer(M.layers[+$('layer').value]))
+    .catch(err => $('status').textContent = 'Could not load: ' + err.message);
+}
+$('mode').addEventListener('change', e => setMode(e.target.value));
+$('zoneSel').addEventListener('change', () => loadZone(M.zone_views[+$('zoneSel').value]).catch(err => $('status').textContent = 'Could not load zone: ' + err.message));
+$('showBase').addEventListener('change', e => { if (baseMesh) baseMesh.visible = e.target.checked; });
 $('exag').addEventListener('input', applyExag);
 $('showWells').addEventListener('change', e => { wellGroup.visible = e.target.checked; nameGroup.visible = e.target.checked && $('showNames').checked; });
 $('showFaults').addEventListener('change', e => faultGroup.visible = e.target.checked);
@@ -336,7 +406,7 @@ stage.addEventListener('pointerdown', e => down = [e.clientX, e.clientY]);
 stage.addEventListener('pointerup', e => { if (down && Math.hypot(e.clientX - down[0], e.clientY - down[1]) < 5) pick(e); down = null; });
 
 // ---- opening a model: files are read by Python (Pyodide) in a worker; nothing is uploaded ----
-const APP_VERSION = '4';  // bump when py/ or worker.mjs change, so browsers fetch the new code
+const APP_VERSION = '5';  // bump when py/ or worker.mjs change, so browsers fetch the new code
 let worker = null, busy = false;
 const MAIN = /\.bin$/i, PART = /\.bin(\.\d+)?$/i;
 function progress(text, err) { const p = $('progress'); p.textContent = text; p.classList.toggle('err', !!err); }
